@@ -11,36 +11,82 @@ Fremdbibliotheken; die Erkennung läuft auf dem Mac.
 ## Voraussetzungen
 
 - macOS 26.0 oder neuer (`Package.swift`, `LSMinimumSystemVersion`).
-- Xcode mit Swift-Werkzeugen ab 6.2 (`swift-tools-version` in `Package.swift`), also Xcode 26 oder neuer. Gebaut und
-  geprüft ist der Stand mit Xcode 27.2 (Swift 6.4.2). Es gibt kein Xcode-Projekt, nur das Swift-Paket.
+- Volles Xcode (nicht nur die Kommandozeilenwerkzeuge) mit Swift ab 6.2, also Xcode 26 oder neuer. Geprüft ist der
+  Stand mit Xcode 27.2 (Swift 6.4.2), ältere Fassungen sind ungeprüft: Warnungen gelten als Fehler, ein anderer
+  Compiler kann deshalb den Bau abbrechen. Es gibt kein Xcode-Projekt, nur das Swift-Paket.
+- Git. Das Repo wird geklont, nicht als ZIP geladen: Bau und Prüfung brauchen den Ordner `.git`.
 - Kein Apple-Entwicklerkonto nötig. Mit einer Signatur ist der Alltag aber bequemer, siehe unten.
+
+### Prüfen vor dem ersten Bau
+
+```bash
+sw_vers -productVersion   # 26 oder neuer
+xcode-select -p           # muss auf .../Xcode.app/Contents/Developer zeigen
+swift --version           # 6.2 oder neuer
+```
+
+Zeigt `xcode-select -p` auf `CommandLineTools`: `sudo xcode-select -s /Applications/Xcode.app`. Meldet `swift` eine
+offene Lizenz: `sudo xcodebuild -license accept`. `scripts/bundle.sh` prüft dieselben Punkte selbst
+(`scripts/vorpruefung.sh`) und bricht mit einer Zeile Lösung ab, bevor es baut.
 
 ## Bauen und installieren
 
-1. Klonen und in den Ordner wechseln: `git clone <adresse> flowiq && cd flowiq`
+1. Klonen und in den Ordner wechseln: `git clone https://github.com/parabllm/flowiq && cd flowiq`
 2. Bauen: `scripts/bundle.sh prod` erzeugt `build/FlowIQ.app`. Der erste Bau dauert einige Minuten.
 3. Installieren: `scripts/install.sh prod` kopiert die App nach `~/Applications/FlowIQ.app`.
-4. Starten: Doppelklick im Finder oder `open ~/Applications/FlowIQ.app`.
+4. Starten: nur die installierte Kopie, per Doppelklick im Finder oder `open ~/Applications/FlowIQ.app`.
+
+**Nie `build/FlowIQ.app` starten und nur eine Kopie behalten.** `build/` ist nur die Ablage des Baus. Zwei Kopien
+(zusätzlich etwa in `/Applications`) bekommen in Datenschutz und Anmeldeobjekten je eigene Einträge, und es ist
+unklar, welche gerade läuft. FlowIQ meldet beides: im Menü "Läuft aus dem Bau-Ordner, nicht installiert", in
+"Einrichten" die Zeile "Weitere Kopie" mit "Im Finder zeigen". Gelöscht wird eine Kopie nur von Hand.
 
 Nach einer Änderung am Code: App über ihr Menü beenden, dann Schritte 2 bis 4 erneut. `bundle.sh` baut nur,
 `install.sh` kopiert nur; keines der beiden startet oder beendet etwas. `bundle.sh` bricht ab, solange die App läuft,
 wenn die schnelle Prüfung (`scripts/check.sh --static`) rot ist oder der Mac stark ausgelastet ist.
 
+**Bau im Terminal laufen lassen.** Beim Signieren fragt macOS einmal nach dem Passwort des Schlüsselbunds. Läuft
+der Bau unsichtbar aus einem KI-Assistenten, sieht niemand das Fenster und der Bau scheint zu hängen.
+
 **Ohne Signatur (geht sofort):** Findet `bundle.sh` keine Apple-Development-Identität im Schlüsselbund, signiert es
 lokal (ad hoc) und sagt das am Ende. macOS vergibt die vier Rechte dann je Bau: nach jedem Neubau müssen Mikrofon,
-Bedienungshilfen, Eingabeüberwachung und Bildschirmaufnahme neu erlaubt werden.
+Bedienungshilfen, Eingabeüberwachung und Bildschirmaufnahme neu erlaubt werden. Der alte Eintrag "FlowIQ" in
+Systemeinstellungen > Datenschutz & Sicherheit sieht dabei weiter eingeschaltet aus, gilt aber nicht mehr: ihn
+mit "−" entfernen, dann in "Einrichten" neu erlauben.
 
 **Mit Signatur (empfohlen, kostenlos):** In Xcode unter Einstellungen > Accounts eine Apple-ID eintragen und dort
 ein Zertifikat "Apple Development" anlegen. Der nächste Lauf von `bundle.sh` findet es von selbst, merkt es sich in
 `local/signing.env` und signiert damit; die Rechte bleiben dann über Neubauten erhalten. Die Zeile `CONFIRMED=yes`
-in dieser Datei schaltet den Hinweis auf die Bestätigung ab.
+in dieser Datei schaltet den Hinweis auf die Bestätigung ab. Liegen mehrere Zertifikate im Schlüsselbund, nimmt
+`bundle.sh` das erste und bleibt dabei: welches gilt, steht in `local/signing.env`. Ein Wechsel braucht dort die
+neue `SIGN_ID` und einmal `scripts/bundle.sh prod --neue-referenz`; danach fragt macOS die Rechte neu ab.
 
 Es gibt zwei Profile. `prod` ist die App für den Alltag. `dev` (`scripts/bundle.sh dev`, "FlowIQ Dev") läuft
 daneben mit eigenem Datenordner und eigenen Tasten und trägt sich nie in den Autostart ein: gut zum Ausprobieren.
 
-## Erster Start: vier Rechte
+### Wenn es klemmt
 
-Beim ersten Start öffnet sich "Einrichten". Jedes Recht hat genau einen Zweck:
+| Meldung | Was hilft |
+|---|---|
+| `vorprüfung: kein Git-Klon` | Das Repo mit `git clone` holen, nicht als ZIP. |
+| `vorprüfung: gewählt sind nur die Kommandozeilenwerkzeuge` | Xcode installieren, dann `sudo xcode-select -s /Applications/Xcode.app`. |
+| `vorprüfung: swift --version antwortet nicht` | `sudo xcodebuild -license accept`, dann erneut bauen. |
+| `vorprüfung: Swift ..., FlowIQ braucht Swift 6.2` | Xcode aktualisieren (26 oder neuer). |
+| `Hinweis: Xcode ... ist eine ungeprüfte Fassung` | Kein Abbruch. Scheitert der Bau an Warnungen, ein neueres Xcode nehmen. |
+| `bundle: FlowIQ läuft noch (PID, Pfad)` | Die genannte Kopie über ihr Menü beenden. Der Pfad zeigt, welche läuft. |
+| `bundle: 1-Minuten-Last ...` | Warten, bis der Mac weniger zu tun hat. |
+| `bundle: check.sh --static ist rot` | Die Ausgabe darüber nennt die Stelle (Datenschutz, Zeilenbudget, Verbote). |
+| `bundle: Designated Requirement weicht ... ab` | Die Signatur hat gewechselt: `local/signing.env` prüfen, bewusst mit `--neue-referenz` bauen. |
+| `bundle: Identität aus local/signing.env fehlt im Schlüsselbund` | Zertifikat in Xcode neu anlegen und `SIGN_ID` anpassen, oder `FLOWIQ_SIGN=adhoc scripts/bundle.sh prod`. |
+| `install: build/FlowIQ.app fehlt` | Erst `scripts/bundle.sh prod`. |
+| `Achtung: zweite Kopie gefunden` | Eine der beiden Kopien im Finder löschen, `~/Applications/FlowIQ.app` behalten. |
+| Fn reagiert nach einem Neubau nicht | Ohne Signatur: alten Eintrag in Datenschutz & Sicherheit mit "−" entfernen, neu erlauben, App neu starten. |
+| "Sprachmodell Deutsch fehlt" | In "Einrichten" oder im Menü "Sprachmodell laden", siehe unten. |
+
+## Erster Start: vier Rechte und das Sprachmodell
+
+Beim ersten Start öffnet sich "Einrichten", später über die Warnzeile "Einrichten …" im Menü. Jedes Recht hat
+genau einen Zweck:
 
 | Recht | Wozu |
 |---|---|
@@ -49,8 +95,15 @@ Beim ersten Start öffnet sich "Einrichten". Jedes Recht hat genau einen Zweck:
 | Eingabeüberwachung | Fn und die Kurzbefehle erkennen; Tastatureingaben werden nicht gespeichert. |
 | Bildschirmaufnahme | Nur für Calls: den Ton der Gegenseite aufnehmen. Es entsteht kein Bild vom Bildschirm. |
 
-Nach manchen Rechten verlangt macOS einen Neustart der App; "Einrichten" zeigt das an. Fehlt das Sprachmodell für
-eine Sprache, bietet das Menü "Sprachmodell laden" an; macOS lädt es dann einmalig.
+Nach manchen Rechten verlangt macOS einen Neustart der App; "Einrichten" zeigt das an.
+
+Unter den vier Rechten steht die Zeile "Sprachmodell Deutsch". macOS bringt das Modell für die Erkennung nicht
+mit: ein Klick auf "Laden" holt es einmalig, ein Balken zeigt den Fortschritt, am Ende steht ein Haken. Ohne das
+Modell erkennt FlowIQ kein Diktat. Fehlt es später, steht im Menü "Sprachmodell Deutsch fehlt" mit dem Schritt
+"Sprachmodell laden"; ein Diktat, das daran scheitert, sagt das und behält den Ton.
+
+Danach der erste Test: in ein Textfeld klicken (etwa in Notizen), Fn halten, einen Satz sprechen, loslassen. Der
+Satz steht im Feld. Der Schalter "Bei Anmeldung starten" in "Einrichten" trägt nur die installierte Kopie ein.
 
 ## Tasten
 
@@ -68,7 +121,8 @@ In "FlowIQ Dev" ist die Diktiertaste die rechte ⌥-Taste, die Kurzbefehle trage
 ## Schlüssel für Cloud-Dienste (optional)
 
 Ohne Schlüssel läuft alles lokal mit der Spracherkennung von macOS. Wer eine genauere Fassung will, trägt in den
-Einstellungen der App einen Schlüssel für ElevenLabs oder OpenRouter ein. Der Schlüssel liegt nur im Schlüsselbund
+Einstellungen der App (Menü "Live und genauere Fassung" > "Schlüssel und Dienst …") einen Schlüssel für ElevenLabs
+oder OpenRouter ein. Der Schlüssel liegt nur im Schlüsselbund
 des Macs, nie in einer Datei und nie im Repo.
 
 ## Wo die Daten liegen

@@ -52,10 +52,31 @@ private final class Tone: CaptureSource, Sendable {
 }
 
 private struct Words: DictationRecognizer {
+    var text = "Hallo Welt"
     func dictate(_ chunks: AsyncStream<AudioChunk>) async -> DictationRun {
         for await _ in chunks {}
-        return DictationRun(recognition: Recognition(text: "Hallo Welt"), failure: nil)
+        return DictationRun(recognition: Recognition(text: text), failure: nil)
     }
+}
+
+/// The model is known to be missing (28.11.): counts the file runs that must not happen.
+private final class NoModel: DictationRecognizer, Sendable {
+    let fileRuns = Mutex(0)
+    func dictate(_ chunks: AsyncStream<AudioChunk>) async -> DictationRun {
+        for await _ in chunks {}
+        return DictationRun(recognition: nil, failure: "model_missing")
+    }
+    func recognizeFile(_ url: URL) async -> DictationRun {
+        fileRuns.withLock { $0 += 1 }
+        return DictationRun(recognition: nil, failure: "file_run")
+    }
+}
+
+/// What reaches the after-run and a running recording's live file.
+private final class Jobs: DictationObserver, Sendable {
+    let seen = Mutex<[DictationJob]>([])
+    func window(started: Bool, host: UInt64) async {}
+    func inserted(_ job: DictationJob) async { seen.withLock { $0.append(job) } }
 }
 
 private struct Same: TextProcessing {
@@ -71,31 +92,37 @@ private final class Keys: KeyEventSource, Sendable {
     }
 }
 
-private struct NoPill: PillSink { func set(_ state: PillState) {} }
+private final class NoPill: PillSink, Sendable {
+    let states = Mutex<[PillState]>([])
+    func set(_ state: PillState) { states.withLock { $0.append(state) } }
+}
 
 @Suite(.serialized) struct KeepOnClipboardTests {
     private func dictate(focus: FocusState, keep: Bool) async throws -> String {
         try await run(focus: focus, keep: keep).text
     }
     /// The clipboard afterwards and the target app the journal names for the dictation.
-    private func run(focus: FocusState, keep: Bool) async throws -> (text: String, app: String?) {
+    private func run(focus: FocusState, keep: Bool, recognizer: any DictationRecognizer = Words(),
+                     jobs: Jobs? = nil) async throws
+        -> (text: String, app: String?, failure: String?, pill: PillState?) {
         let root = FileManager.default.temporaryDirectory.appending(path: "flowiq-keep-\(UUID().uuidString)")
         defer { do { try FileManager.default.removeItem(at: root) } catch { Issue.record(error) } }
         let paths = Paths(profile: .development, applicationSupport: root), fs = SafeFS(paths: paths)
         try paths.prepare(using: fs)
         let log = EventLog(directory: paths.log, fs: fs), board = Board(focus: focus), clock = ContinuousClock()
-        let keys = Keys(), input = InputService(source: keys, profile: .development, clock: clock, pill: NoPill(),
-            log: log)
+        let keys = Keys(), pill = NoPill()
+        let input = InputService(source: keys, profile: .development, clock: clock, pill: pill, log: log)
         let conductor = AudioConductor(microphone: { _ in Tone() }, desktop: { Tone() },
                                        devices: DeviceSetup(standard: InputDevice(uid: "test", isBuiltIn: true),
                                                             fallback: nil), log: log)
         let inserter = Inserter(focus: board, pasteboard: board, keys: board, front: board, clock: clock, log: log)
         let journal = DictationJournal(paths: paths, fs: fs, log: log)
-        let coordinator = FlowCoordinator(paths: paths, fs: fs, conductor: conductor, recognizer: Words(), text: Same(),
-                                          inserter: inserter, journal: journal,
-                                          busy: BusyState(paths: paths, fs: fs), input: input, pill: NoPill(), log: log,
+        let coordinator = FlowCoordinator(paths: paths, fs: fs, conductor: conductor, recognizer: recognizer,
+                                          text: Same(), inserter: inserter, journal: journal,
+                                          busy: BusyState(paths: paths, fs: fs), input: input, pill: pill, log: log,
                                           clock: clock)
         await coordinator.keep(on: { keep }, pasteboard: board)
+        if let jobs { await coordinator.observe(jobs) }
         try input.start()
         let pump = Task { for await e in input.stream { await coordinator.handle(e) } }
         defer { pump.cancel() }
@@ -104,7 +131,9 @@ private struct NoPill: PillSink { func set(_ state: PillState) {} }
         keys.send(false)
         for _ in 0..<100 where !(await coordinator.isIdle) { try await Task.sleep(for: .milliseconds(50)) }
         try await Task.sleep(for: .milliseconds(100))
-        return (board.text, await journal.history(limit: 1).first?.app)
+        let failed = await journal.lastFailure()
+        return (board.text, await journal.history(limit: 1).first?.app,
+                failed.map { $0.audio == nil ? "no_audio" : "audio_kept" }, pill.states.withLock { $0.last })
     }
 
     @Test func noTextFieldSettingOnLeavesTheDictation() async throws {
@@ -117,6 +146,33 @@ private struct NoPill: PillSink { func set(_ state: PillState) {} }
 
     @Test func landedSettingOnLeavesTheDictationAfterTheGiveBack() async throws {
         #expect(try await dictate(focus: .textField(preceding: nil), keep: true).hasSuffix("Hallo Welt"))
+    }
+
+    /// 28.11.: a dictation without the speech model fails as such, the audio is kept, and the file run over the
+    /// same missing model is not tried (before: `prepare`, then a file run that failed again).
+    @Test func aMissingModelFailsWithoutAFileRunAndKeepsTheAudio() async throws {
+        let recognizer = NoModel()
+        let out = try await run(focus: .textField(preceding: nil), keep: true, recognizer: recognizer)
+        #expect(out.text == "alt" && out.failure == "audio_kept")
+        #expect(recognizer.fileRuns.withLock { $0 } == 0)
+    }
+
+    /// 28.11.: a German dictation recognized as nothing but "you" is not inserted and not put on the clipboard
+    /// (before: "you" landed in the field). Review W1: it must not vanish either. It is a failed dictation with
+    /// its audio kept, so the menu says "Diktat nicht erkannt" with "Erneut erkennen"; the after-run gets it too.
+    @Test(arguments: ["you", "You."])
+    func aPhantomDictationFailsVisiblyKeepsItsAudioAndGoesToTheAfterRun(text: String) async throws {
+        let jobs = Jobs()
+        let out = try await run(focus: .textField(preceding: nil), keep: true, recognizer: Words(text: text),
+                                jobs: jobs)
+        #expect(out.text == "alt" && out.failure == "audio_kept" && out.pill == .failed)
+        let job = try #require(jobs.seen.withLock { $0 }.first)
+        #expect(job.insertedText.isEmpty && job.language == "de" && job.audio.isFileURL)
+    }
+
+    @Test func aDictationWithOtherWordsNextToYouIsInsertedAsBefore() async throws {
+        let out = try await run(focus: .textField(preceding: nil), keep: true, recognizer: Words(text: "you know"))
+        #expect(out.text.hasSuffix("you know"))
     }
 
     /// 16.11.: the journal names the target app (its name, not "pid-1"), also when no text field took it.

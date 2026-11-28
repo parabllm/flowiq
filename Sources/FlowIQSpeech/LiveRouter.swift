@@ -1,5 +1,3 @@
-import Speech
-
 /// Where the router's words go (M.3): accepted ones into the live file, the shadow's into the session journal.
 public protocol RouterSink: Sendable {
     func accepted(_ segment: LiveSegment, from engine: LiveEngine) async
@@ -34,19 +32,6 @@ public struct UnavailableRecognizer: LiveRecognizer {
     public func start(_ setup: LiveSetup) async throws { throw trouble }
     public func feed(_ chunk: AudioChunk) {}
     public func finish() async {}
-}
-
-/// Speech models on this Mac (review M4): checked before a recording, installed only on a click.
-public enum SpeechModels {
-    static func module(_ language: RecordingLanguage) -> SpeechTranscriber {
-        FileTranscriber.module(Locale(identifier: language.rawValue))
-    }
-    public static func installed(_ language: RecordingLanguage) async -> Bool {
-        await AssetInventory.status(forModules: [module(language)]) == .installed
-    }
-    public static func install(_ language: RecordingLanguage) async throws {
-        try await AssetInventory.assetInstallationRequest(supporting: [module(language)])?.downloadAndInstall()
-    }
 }
 
 /// Pure merge of both recognizers (M.3): the shadow waits; at the mark B only words centred at B or later pass.

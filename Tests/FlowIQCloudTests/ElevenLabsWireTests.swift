@@ -14,8 +14,8 @@ struct ElevenLabsWireTests {
     /// Refuses what the documentation refuses, with the documented error body; records every request.
     final class Service: Sendable {
         let requests = Mutex<[URLRequest]>([])
-        let status: Int?  // a fixed answer status instead of the check
-        init(status: Int? = nil) { self.status = status }
+        let status: Int?, body: Data?  // a fixed answer status (and body) instead of the check
+        init(status: Int? = nil, body: Data? = nil) { (self.status, self.body) = (status, body) }
         static func parts(_ r: URLRequest) -> [Part] {
             let header = r.value(forHTTPHeaderField: "Content-Type") ?? ""
             guard header.hasPrefix("multipart/form-data; boundary="), let body = r.httpBody else { return [] }
@@ -40,7 +40,7 @@ struct ElevenLabsWireTests {
         }
         func send(_ r: URLRequest) async throws -> (Data, Int) {
             requests.withLock { $0.append(r) }
-            if let status { return (OpenRouterTests.json(["detail": ["message": "fixed"]]), status) }
+            if let status { return (body ?? OpenRouterTests.json(["detail": ["message": "fixed"]]), status) }
             guard r.value(forHTTPHeaderField: "xi-api-key")?.isEmpty == false else { return (Data(), 401) }
             let parts = Self.parts(r)
             func values(_ name: String) -> [String] { parts.filter { $0.name == name }.map(\.value) }
@@ -67,6 +67,9 @@ struct ElevenLabsWireTests {
                   values("timestamps_granularity").allSatisfy({ ["none", "word", "character"].contains($0) }),
                   values("num_speakers").allSatisfy({ (1...32).contains(Int($0) ?? 0) }) else {
                 return Self.refusal("invalid_parameters", "diarize", "A parameter has a value outside its range.")
+            }
+            guard values("num_speakers").isEmpty || values("diarize") == ["true"] else {  // measured 22.11.
+                return Self.refusal("invalid_parameters", "num_speakers", "num_speakers requires diarize: true")
             }
             let words: [[String: Any]] = [["text": "hallo", "start": 0.1, "end": 0.4, "type": "word",
                                            "speaker_id": "speaker_0"],
@@ -136,7 +139,7 @@ struct ElevenLabsWireTests {
         let job = PostJob(audio: [try audio("diktat.aac")], language: "de", terms: [long], mode: .dictation)
         let expected = "400 invalid_parameters keyterms A keyterm is longer than 50 characters."
         await #expect(throws: PostFailure.rejected(expected)) { try await Self.batch(service).process(job) }
-        #expect(PostFailure.rejected(expected).sent, "the audio left the Mac")
+        #expect(!PostFailure.rejected(expected).sent, "a refusal is not billed, so it is no usage (22.11.)")
     }
 
     @Test func everyAnswerStatusHasItsFailure() async throws {
@@ -158,5 +161,51 @@ struct ElevenLabsWireTests {
             return
         }
         #expect(text.count == 200, "the reason is cut, the log line stays small")
+    }
+
+    /// 22.11.: a room recording is a file named after the microphone. It went out without `diarize` but with
+    /// `num_speakers` and was refused; all its words stood under the speaker's own name.
+    @Test func aRoomInAMicrophoneFileIsSeparatedBySpeaker() async throws {
+        defer { remove() }
+        let service = Service()
+        let room = PostJob(audio: [try audio("mikrofon.m4a")], language: "de", terms: [], mode: .room)
+        #expect(try await Self.batch(service).process(room).segments.map(\.speaker) == ["speaker_0"])
+        let call = PostJob(audio: [try audio("mikrofon.m4a"), try audio("desktop.m4a")], language: "de", terms: [],
+                           mode: .call)
+        let voices = try await Self.batch(service).process(call).segments.map(\.speaker)
+        #expect(Set(voices) == ["Ich", "Gegenseite (speaker_0)"])
+        let sent = service.requests.withLock { $0 }.map { r in
+            Service.parts(r).filter { ["diarize", "num_speakers"].contains($0.name) }.map { $0.name + "=" + $0.value }
+        }
+        #expect(sent == [["diarize=true", "num_speakers=8"], ["diarize=false"], ["diarize=true"]])
+    }
+
+    /// ElevenLabs answers used-up credits with 401 and `quota_exceeded`: that is quota, not a missing key. A 200
+    /// without any transcript is trouble at the service, not an empty result; a 200 with no word in it is one.
+    @Test func usedUpCreditsAreQuotaAndA200WithoutTranscriptIsNoEmptyResult() async throws {
+        defer { remove() }
+        let job = PostJob(audio: [try audio("diktat.aac")], language: "de", terms: [], mode: .dictation)
+        let quota = OpenRouterTests.json(["detail": ["status": "quota_exceeded", "message": "Not enough credits."]])
+        await #expect(throws: PostFailure.quotaExhausted) {
+            try await Self.batch(Service(status: 401, body: quota)).process(job)
+        }
+        #expect(OpenRouterBatch.failure(401, OpenRouterTests.json(["error": ["message": "Insufficient Credits"]]))
+            == .quotaExhausted)
+        #expect(OpenRouterBatch.failure(401, OpenRouterTests.json(["detail": ["status": "invalid_api_key"]]))
+            == .keyMissing)
+        #expect(OpenRouterBatch.failure(403, Data()) == .quotaExhausted && CloudPost.fallsBack(.quotaExhausted))
+        let odd = Service(status: 200, body: OpenRouterTests.json(["detail": "busy"]))
+        await #expect(throws: PostFailure.server(status: 200)) { try await Self.batch(odd).process(job) }
+        let silent = Service(status: 200, body: OpenRouterTests.json(["text": "", "words": [[String: Any]]()]))
+        #expect(try await Self.batch(silent).process(job).segments.isEmpty)
+    }
+
+    /// What counts as usage when a run fails: only what the service may have worked for (R-101, 22.11.).
+    @Test func onlyAFailureAfterTheServicesWorkCountsAsSent() {
+        let counted: [PostFailure] = [.server(status: 500), .server(status: 503), .server(status: 200), .empty,
+                                      .piecesFailed]
+        let free: [PostFailure] = [.rejected("400"), .quotaExhausted, .keyMissing, .notAllowed, .networkDown,
+                                   .server(status: 403), .server(status: 408), .server(status: 429)]
+        #expect(counted.allSatisfy(\.sent) && !free.contains(where: \.sent))
     }
 }

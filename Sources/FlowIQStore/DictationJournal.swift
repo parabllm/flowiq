@@ -78,8 +78,9 @@ public actor DictationJournal {
         let line = try encoder.encode(object) + Data([0x0A])
         if entry.event == "recognized", case .string(let text)? = entry.fields["final_text"] {  // counts, never text
             let n = { (v: JSONValue?) -> Int64 in if case .list(let l)? = v { Int64(l.count) } else { 0 } }
+            let wait = if case .number(let ms)? = entry.fields["stage_wait_ms"] { ms } else { -1.0 }
             log.record(LogEvent("dictation_counts", ["words": .int(Int64(text.split(separator: " ").count)),
-                                                     "interventions": .int(n(entry.fields["interventions"]))]))
+                "interventions": .int(n(entry.fields["interventions"])), "stage_wait_ms": .double(wait)]))
         }
         let month = Self.month(now)
         if handle?.month != month {
@@ -103,7 +104,7 @@ public actor DictationJournal {
         return folder.appending(path: "\(id).aac")
     }
     /// Every line of every month, oldest first; a torn last line is skipped.
-    func lines() -> [[String: Any]] {
+    nonisolated func lines() -> [[String: Any]] {
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: paths.diktate.path) } catch { return [] }
         return names.sorted().filter { $0.hasPrefix("journal-") && $0.hasSuffix(".jsonl") }.flatMap { name in
@@ -114,7 +115,8 @@ public actor DictationJournal {
         }
     }
     /// What probation and candidates see of the journal (A.7); `classified` only with journaled protected forms (L5).
-    public func views(classified: Bool = false) -> [JournalView] {
+    /// Read outside the actor (24.11.): a dictation's line never waits for it; a line torn by that is in the next.
+    public nonisolated func views(classified: Bool = false) async -> [JournalView] {
         let all = lines()
         var rejected: [String: Int] = [:], only: [String: [String]] = [:], every = Set<String>()
         for o in all {

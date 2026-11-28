@@ -45,9 +45,7 @@ enum Recognize {
         var jobs: [(id: String, audio: URL, seconds: Double)] = []
         for line in try String(contentsOf: args.url("index"), encoding: .utf8).split(separator: "\n").dropFirst() {
             let c = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard c.count >= 14, !c[3].isEmpty, (Int(c[13]) ?? 0) > 2048, only?.contains(c[0]) ?? true else {
-                continue
-            }
+            guard c.count >= 14, !c[3].isEmpty, (Int(c[13]) ?? 0) > 2048, only?.contains(c[0]) ?? true else { continue }
             let audio = URL(filePath: c[3]).standardizedFileURL
             guard audio.path.hasPrefix(source) else { throw ToolError("Audio außerhalb der Quelle") }
             jobs.append((c[0], audio, Double(c[2]) ?? 60))

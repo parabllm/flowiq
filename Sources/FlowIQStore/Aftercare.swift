@@ -13,6 +13,7 @@ struct QueuedJob: Codable, Sendable {
     var attempts = 0, due: Date, paused = false, held = false, empties: Int? = nil
     var choice: PostService? = nil, model: String? = nil  // "Nachlauf jetzt" with its own service (main window)
     var reason: String? = nil  // the service refused the request (400): its own words, the job waits for a click
+    var counted: Bool? = nil, rev: Int? = 1  // a failed try counted as usage (once per job); no `rev`: before 22.11.
 }
 
 /// The durable queue `nachlauf/warteschlange.jsonl` (A.10); an unreadable line is set aside and reported.
@@ -25,6 +26,14 @@ public actor PostQueue {
         jobs = TranscriptStore.lines(file, fs: fs, log: log).compactMap { line in
             do { return try JSONDecoder().decode(QueuedJob.self, from: line) } catch { torn.append(line) }
             return nil
+        }
+        // Once per job from before 22.11. (no `rev`): the hold ends (a held job ran in a loop past pause and `due`),
+        // and it runs once more, unless the service refused it for another reason than this app's own wrong room
+        // request ("num_speakers requires diarize"): such a refusal keeps waiting for its click.
+        for i in jobs.indices where jobs[i].rev == nil {
+            (jobs[i].held, jobs[i].rev, jobs[i].empties) = (false, 1, nil)
+            guard jobs[i].reason?.contains("num_speakers") ?? true else { continue }
+            (jobs[i].paused, jobs[i].due, jobs[i].reason) = (false, now(), nil)
         }
         guard !torn.isEmpty else { return }
         let aside = folder.appending(path: "warteschlange.unlesbar-\(UUID().uuidString.prefix(8)).jsonl")
@@ -169,10 +178,11 @@ public actor Aftercare {
             pump = nil
         }
     }
+    /// `held` only means waiting for the month's limit: a held job keeps its own `due`, pause and refusal (22.11.).
     private func nextDue() async -> QueuedJob? {
         let limit = await usage?.limitReached ?? false, t = now()
-        return await queue.jobs.first { (postEnabled[$0.mode] == true || $0.choice != nil) && ($0.held ? !limit
-            : $0.due <= t) }
+        return await queue.jobs.first { (postEnabled[$0.mode] == true || $0.choice != nil) && $0.due <= t
+            && !($0.held && limit) }
     }
     /// One try; at the month's limit the job is held (M.8); quota and key pause a day, else 1, 5, 15, 60 min;
     /// a request the service calls wrong (400) waits for a click, since the same request fails the same way.
@@ -183,8 +193,10 @@ public actor Aftercare {
             await queue.put(job)
             return await mark(job, "angehalten")
         }
+        job.held = false
         do {
-            let began = ContinuousClock.now, terms = Array(await self.terms().prefix(100)), stage = await textStage?()
+            let began = ContinuousClock.now, stage = await textStage?()  // above 100 terms: 20 s billed at least
+            let terms = Array(await self.terms().prefix(job.mode == .dictation ? CloudTerms.short : CloudTerms.long))
             var post = PostJob(audio: job.audio.map { URL(filePath: $0) }, language: job.language, terms: terms,
                                mode: job.mode)
             (post.choice, post.model) = (job.choice, job.model)
@@ -210,7 +222,12 @@ public actor Aftercare {
             await learn(local, raw, ref: job.id, stage)
         } catch {
             let failure = error as? PostFailure, emptyRun = failure == .empty
-            if failure?.sent == true { await count(job) }  // sent is sent, also when the answer fails (R-101)
+            // Usage (R-101, 22.11.): a failure counts only when the service may have done the work (`sent`), and
+            // once per job instead of per try; a success counts in any case. A refusal is not billed, never counted.
+            if failure?.sent == true, job.counted != true {
+                await count(job)
+                job.counted = true
+            }
             job.empties = emptyRun ? (job.empties ?? 0) + 1 : nil
             if case .rejected(let why) = failure { job.reason = why } else { job.reason = nil }
             let stuck = job.reason != nil || job.empties ?? 0 >= Self.emptyLimit
@@ -238,7 +255,7 @@ public actor Aftercare {
         guard await usage?.limitReached != true else { throw PostFailure.notAllowed }
         let job = QueuedJob(id: d.id, file: nil, audio: [d.audio.path], mode: .dictation, language: d.language,
                             seconds: d.seconds, due: now())
-        var post = PostJob(audio: [d.audio], language: d.language, terms: Array(await terms().prefix(100)),
+        var post = PostJob(audio: [d.audio], language: d.language, terms: Array(await terms().prefix(CloudTerms.short)),
                            mode: .dictation)
         post.choice = .elevenLabs
         let stage = await textStage?(), result: PostTranscript

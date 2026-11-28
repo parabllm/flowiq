@@ -30,3 +30,17 @@ Liegt `local/AGENTS-privat.md` vor, gilt sie zusätzlich und hat Vorrang.
    Code gelesen.
 10. **Sprache:** Code, Bezeichner und Kommentare englisch. Doku und Oberfläche deutsch mit echten Umlauten, keine
     Gedankenstriche.
+
+## Einrichtung auf einem fremden Mac
+
+Wer FlowIQ für jemanden zum ersten Mal einrichtet (auch als KI-Assistent der Nutzerin), geht nur nach `README.md` vor:
+
+1. Die drei Befehle unter "Prüfen vor dem ersten Bau" ausführen und Abweichungen erst beheben.
+2. Mit Git klonen (kein ZIP), dann `scripts/bundle.sh prod` und `scripts/install.sh prod`. Den Bau in einem
+   sichtbaren Terminal laufen lassen oder die Nutzerin darum bitten: der Schlüsselbund kann nach dem Passwort fragen.
+3. Installiert wird nur nach `~/Applications`. Keine weitere Kopie anlegen, auch nicht in `/Applications`, und
+   `build/FlowIQ.app` nie starten. Meldet `install.sh` eine zweite Kopie, die Nutzerin fragen, welche gelöscht wird.
+4. Die App startet die Nutzerin selbst (Punkt 8). Rechte und "Sprachmodell Deutsch" in "Einrichten" erteilt und
+   lädt sie selbst; der Assistent klickt dort nichts an und ändert keine Systemeinstellungen.
+5. Bricht ein Skript ab, steht die Lösung in der Meldung oder in `README.md` unter "Wenn es klemmt". Keine Prüfung
+   umgehen, keine Skripte ändern, um einen Abbruch loszuwerden.

@@ -39,8 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let elder = Self.elder(others.map { ($0.processIdentifier, $0.launchDate) },
                                own: (me.processIdentifier, me.launchDate), ended: old)
         if let first = others.first(where: { $0.processIdentifier == elder }) {  // one instance per profile
-            DistributedNotificationCenter.default().postNotificationName(Self.wake, object: nil,
-                                                                         deliverImmediately: true)
+            DistributedNotificationCenter.default().postNotificationName(  // with this copy's place (28.11.)
+                Self.wake, object: Bundle.main.bundlePath, deliverImmediately: true)
             NSApp.yieldActivation(to: first)
             first.activate()
             return NSApp.terminate(nil)  // still accessory, nothing built: this one was never visible
@@ -50,25 +50,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = AppModel(profile: profile, settings: .defaults(for: profile))
         let menu = StatusMenu(profile: profile) { model.menuState }
         menu.perform = { model.perform($0) }
-        menu.onOpen = { Task { await model.parts.runtime?.sample("menu"); await model.refresh() } }
+        menu.onOpen = { Task { await model.parts.runtime?.sample("menu"); await model.refresh()
+                               await model.readModels() } }
         menu.onClose = { model.ui.crashNote = nil }
         model.parts.menu = menu
         model.pill.onClick = { menu.popUp(in: $0) }  // stop runs over the keys and the menu (16.11.)
-        DistributedNotificationCenter.default().addObserver(forName: Self.wake, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { model.openMain(.history) }  // a second start woke this instance
+        let place = Bundle.main.bundlePath
+        if Runtime.isBuildCopy(Bundle.main.bundleURL) { model.ui.copy = .copy(running: place, other: nil) }
+        DistributedNotificationCenter.default().addObserver(forName: Self.wake, object: nil, queue: .main) { note in
+            let other = note.object as? String  // a second start woke this instance; another copy is named once
+            MainActor.assumeIsolated {
+                if let other, other != place { model.ui.copy = .copy(running: place, other: other) }
+                model.openMain(.history)
+                Task { await model.refresh(full: false) }
+            }
         }
-        model.setupWindow.onKey = { Task { await model.setup.refresh(); await model.refresh() } }
+        model.setupWindow.onKey = { Task { await model.setup.refresh(); await model.refresh()
+                                           await model.readModels() } }  // back from a download elsewhere
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                           queue: .main) { _ in  // v1: waking, no network monitor
-            Task { @MainActor in await model.parts.recorder?.filing.aftercare.trigger(.networkBack) }
+            Task { @MainActor in await model.parts.recorder?.filing.aftercare.trigger(.networkBack)
+                                 await model.readModels() }  // macOS may have loaded or dropped a model (W3)
         }
         self.model = model
         Task {
             await start(model)
             if !loginLaunch { model.openMain(.history) }  // opened by hand: the window; at login only the menu bar
-            if !model.ui.missing.isEmpty { model.setupWindow.show() }  // after the window: a missing right in front
+            // after the window: a missing right in front, or the speech model no dictation works without (28.11.)
+            if !model.ui.missing.isEmpty || model.ui.models[.de] == .downloadable { model.setupWindow.show() }
         }
     }
+    func applicationDidBecomeActive(_ notification: Notification) { Task { await model?.readModels() } }  // W3
     /// Opening the app again shows the main window: the way in when the menu bar hides the icon (16.11.).
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         model?.openMain(.history)
@@ -198,8 +210,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 oracle: SystemWordOracle(), window: correction, keepText: { model.keep.withLock { $0 } },
                 onLock: { Task { @MainActor in model.pill.update { $0.locked = true } } })
             model.parts.stack = stack
+            await stack.models?.observe { Task { @MainActor in model.modelsChanged() } }
+            model.modelsChanged()  // what the stack read; further looks never hold up the key tap (review K9)
             model.ui.keysShared = model.panottiShares()
             model.startTap()
+            Task { await model.readModels() }
             correction.session = stack.correction
             model.parts.words = WordsModel(lexicon: stack.lexicon, ledger: stack.ledger)
             await wire(model, stack, runtime)
@@ -252,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let filing: @MainActor @Sendable (StoreLocations) -> Filing = { [weak model] place in
             let fs = SafeFS(paths: paths, vault: [place.transcripts, place.archiveAudio]), settings = model?.settings
             let store = TranscriptStore(locations: place, fs: fs, log: log, speakerName: Recorder.speaker,
-                                        textStage: { await lexicon.stage() }, oracle: { await oracle.answer($0,
+                                        textStage: { await lexicon.current() }, oracle: { await oracle.answer($0,
                                             since: .now) })
             let enabled = Dictionary(uniqueKeysWithValues: RecordingMode.allCases.map {
                 ($0, post != nil && settings?.effective($0, hasKey: keys.hasKey, openRouterKey: orKeys.hasKey).post
@@ -260,11 +275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return Filing(fs: fs, store: store, aftercare: Aftercare(
                 store: store, queue: PostQueue(folder: paths.support.appending(path: "nachlauf"), fs: fs, log: log),
                 processor: post ?? NoPost(), postEnabled: enabled, usage: cloud.usage, ledger: stack.ledger,
-                confirmedTerms: { CloudTerms.post(from: await lexicon.entries()) }))
+                confirmedTerms: { CloudTerms.post(from: await lexicon.entries(), limit: CloudTerms.long) }))
         }
         let recorder = Recorder(paths: paths, conductor: stack.conductor, log: log,
                                 filing: filing(model.settings.locations(paths)), cloud: cloud, busy: stack.busy,
-                                terms: { CloudTerms.live(from: await lexicon.entries()) })
+                                terms: { CloudTerms.live(from: await lexicon.entries()) }, models: stack.models)
         (model.parts.cloud, model.parts.recorder, model.parts.filing, model.ui.hasKey) = (cloud, recorder, filing,
             keys.hasKey)
         await stack.coordinator.observe(DictationLink(recorder: recorder))
@@ -316,7 +331,7 @@ nonisolated struct DictationLink: DictationObserver {
     let recorder: Recorder
     func window(started: Bool, host: UInt64) async { await recorder.dictation(started: started, host: host) }
     func inserted(_ job: DictationJob) async {
-        await recorder.dictated(job.insertedText, speaker: Recorder.speaker)
+        if !job.insertedText.isEmpty { await recorder.dictated(job.insertedText, speaker: Recorder.speaker) }
         await recorder.inserted(job)
     }
 }

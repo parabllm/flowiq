@@ -79,10 +79,17 @@ struct BrandMark: View {
     }
 }
 
-/// Einrichten (R-082): four rights and the start at login; only the next open right in ink, "Fertig" always.
+/// Einrichten (R-082): four rights, the speech model and the start at login; only the next open step in ink,
+/// "Fertig" always.
 struct SetupView: View {
     let model: PermissionModel
     @Bindable var app: AppModel
+    @State private var copies: [URL] = []  // further copies of the app on this Mac, read when the window opens
+    /// The next open step once every right is there: a speech model that waits for its click (28.11.).
+    nonisolated static func nextModel(_ models: [RecordingLanguage: ModelState], open: Bool) -> RecordingLanguage? {
+        open ? nil : RecordingLanguage.allCases.first {
+            if case .failed = models[$0] { true } else { models[$0] == .downloadable } }
+    }
     var body: some View {
         let t = FlowIQTheme.self, next = Permission.allCases.first { !model.state.granted.contains($0)
             || $0 == .inputMonitoring && !app.ui.tapRunning }
@@ -100,6 +107,10 @@ struct SetupView: View {
                     row(p, primary: p == next)
                     Rectangle().fill(t.Color.hairline).frame(height: t.Size.hairline)
                 }
+                ForEach(RecordingLanguage.allCases.filter { app.ui.models[$0] != nil }, id: \.self) { l in
+                    ModelRow(app: app, language: l, primary: l == Self.nextModel(app.ui.models, open: next != nil))
+                    Rectangle().fill(t.Color.hairline).frame(height: t.Size.hairline)
+                }
                 if app.profile == .production {
                     Toggle(isOn: Binding(get: { app.settings.launchAtLogin }, set: { on in
                         app.change { $0.launchAtLogin = on } })) {
@@ -109,6 +120,13 @@ struct SetupView: View {
                 }
             }
             .padding(.horizontal, t.Spacing.s12).card()
+            ForEach(copies, id: \.self) { url in  // two copies get rights and login items twice (28.11.)
+                HStack {
+                    Text("Weitere Kopie: \(url.path)").textStyle(t.Font.micro, t.Color.warningText)
+                    Spacer()
+                    Button("Im Finder zeigen") { app.perform(.reveal(url)) }.buttonStyle(FlowButton())
+                }
+            }
             HStack {
                 Explain(title: "Was \(app.profile.displayName) damit nicht tut", text: "Kein Bild vom Bildschirm, nur "
                         + "Ton. Keine Tastatureingaben speichern, nur Fn und deine Kurzbefehle erkennen. Diktat-Ton "
@@ -119,10 +137,53 @@ struct SetupView: View {
         }
         .padding(.horizontal, t.Spacing.s16).padding(.bottom, t.Spacing.s16)
         .frame(width: t.Size.setupWidth).background(t.Color.background)
-        .task { await model.refresh() }
+        .task {
+            copies = Runtime.otherCopies(NSWorkspace.shared.urlsForApplications(withBundleIdentifier:
+                Bundle.main.bundleIdentifier ?? ""), own: Bundle.main.bundleURL, exists: FileManager.default.fileExists)
+            await model.refresh()
+        }
     }
     private func row(_ p: Permission, primary: Bool) -> some View {
         PermissionRow(model: model, permission: p, tapRunning: app.ui.tapRunning, primary: primary)
+    }
+}
+
+/// The speech model of one language, built like a right's row (28.11.): "Laden", the share as a bar, the check mark.
+struct ModelRow: View {
+    let app: AppModel, language: RecordingLanguage, primary: Bool
+    var body: some View {
+        let t = FlowIQTheme.self, state = app.ui.models[language] ?? .downloadable
+        HStack(spacing: t.Spacing.s12) {
+            Image(systemName: "waveform").font(t.Font.symbol(t.Size.symbolLarge)).foregroundStyle(t.Color.accent)
+                .frame(width: t.Size.iconTile, height: t.Size.iconTile).background(t.Color.accentTint,
+                    in: RoundedRectangle(cornerRadius: t.Spacing.s8, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Sprachmodell \(language.word)").textStyle(t.Font.small)
+                Text(Self.purpose(state)).textStyle(t.Font.micro, t.Color.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if case .downloading(let share) = state { ProgressView(value: share).tint(t.Color.accent) }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: t.Spacing.s8)
+            switch state {
+            case .installed:
+                Image(systemName: "checkmark.circle.fill").font(t.Font.symbol(t.Size.symbolLarge + t.Spacing.s4))
+                    .foregroundStyle(t.Color.success).accessibilityLabel("geladen")
+            case .downloading:
+                Button("Abbrechen") { Task { await app.parts.stack?.models?.cancel(language) } }
+                    .buttonStyle(FlowButton())
+            case .unsupported: EmptyView()
+            default: Button("Laden") { app.perform(.installModel(language)) }.buttonStyle(FlowButton(primary: primary))
+            }
+        }
+        .padding(.vertical, t.Spacing.s6).frame(minHeight: t.Size.rowTall + t.Spacing.s8)
+        .accessibilityElement(children: .combine)
+    }
+    /// The size is left out: it is not measured. A failure shows Apple's reason, cut to one or two lines.
+    nonisolated static func purpose(_ s: ModelState) -> String {
+        if let share = s.share { return "wird geladen · \(share)" }
+        if case .failed(let why) = s { return "Laden gescheitert: \(why.prefix(90))" }
+        return s == .unsupported ? "Sprache auf diesem Mac nicht verfügbar" : "Erkennung auf dem Mac, einmalig laden"
     }
 }
 
@@ -155,9 +216,7 @@ struct PermissionRow: View {
                 Image(systemName: "checkmark.circle.fill").font(t.Font.symbol(t.Size.symbolLarge + t.Spacing.s4))
                     .foregroundStyle(t.Color.success).accessibilityLabel("erteilt")
             } else {
-                if words {
-                    Text(restart ? "Neustart nötig" : "fehlt").textStyle(t.Font.caption, t.Color.warningText)
-                }
+                if words { Text(restart ? "Neustart nötig" : "fehlt").textStyle(t.Font.caption, t.Color.warningText) }
                 if restart {
                     Button("Neu starten") { PermissionModel.restart() }.buttonStyle(FlowButton(primary: primary))
                 } else {

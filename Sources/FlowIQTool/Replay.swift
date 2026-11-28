@@ -35,9 +35,7 @@ enum Replay {
         }
         let out = try Output(args, "replay")
         print("replay: diktate=\(rows.count) orakelfragen=\(oracle.cache.count)")
-        for file in [try out.json("wege.json", rows), try out.data("spur.jsonl", traces)] {
-            print("datei: \(file.path)")
-        }
+        for f in [try out.json("wege.json", rows), try out.data("spur.jsonl", traces)] { print("datei: \(f.path)") }
     }
     /// Gold reference lines of one part (default "einstellen"). The vault part needs `--abnahme`.
     static func loadReference(_ args: Args) throws -> [String: String]? {

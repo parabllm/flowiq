@@ -33,6 +33,7 @@ public actor CorrectionLedger {
     struct File: Codable {
         var pairs: [LedgerPair] = [], confusions = 0
         var contradictions: [String: [String]]?  // S4: variant id, after-runs that wrote the heard form
+        var shadow: [String: [String: Int]]?  // shadow mode: probation variant id, confirming after-runs, their day
     }
     public let lexicon: LexiconStore
     private let fs: SafeFS, log: EventLog
@@ -85,8 +86,13 @@ public actor CorrectionLedger {
             try record(heard: c.heard, entry: c.entryID, source: .postRun, ref: ref, day: day,
                        realWord: stage.isRealWord(c.heard), seen: "gesehen bei ElevenLabs")
         }
+        let all = await lexicon.entries(), names = Dictionary(all.map { ($0.id, $0.canonical) }) { a, _ in a }
+        for j in Shadow.judge(all, local: mine, postRun: theirs) {  // probation variants: confirmed or stilled
+            if j.confirmed {
+                file.shadow = (file.shadow ?? [:]).merging([j.variant: [ref: day]]) { $0.merging($1) { $1 } }
+            } else { try await lexicon.still(entry: j.entry, variant: j.variant, .suspended, reason: "schatten") }
+        }
         // Counter evidence: the after-run does not write the entry where the local side has the heard form (L6).
-        let names = Dictionary((await lexicon.entries()).map { ($0.id, $0.canonical) }) { a, _ in a }
         let mineWords = PairAligner.words(mine), theirWords = PairAligner.words(theirs)
         for op in PairAligner.align(mineWords, theirWords) {
             let here = CorrectionRules.pieces(of: mineWords[op.a].joined(separator: " "))
@@ -116,10 +122,16 @@ public actor CorrectionLedger {
         !heard.isEmpty && words.count >= heard.count
             && (0...(words.count - heard.count)).contains { words[$0..<$0 + heard.count].elementsEqual(heard) }
     }
-    /// Open proposals: seeded or after-run pairs that reached the threshold, best supported first.
+    /// Open proposals: probation variants the after-runs confirmed, then pairs at the threshold, best supported first.
     public func suggestions() async -> [Suggestion] {
-        let entries = await lexicon.entries()
-        return pairs().filter(Self.isDue).sorted { ($1.sightings.count, $0.id) < ($0.sightings.count, $1.id) }
+        let entries = await lexicon.entries(), open = pairs(), runs = file.shadow ?? [:]
+        let shadow = entries.filter { $0.status == .confirmed }.flatMap { e in
+            e.hearingVariants.filter { $0.status == .probation && Shadow.due(days: Array((runs[$0.id] ?? [:]).values)) }
+                .map { Suggestion(id: $0.id, heard: $0.heard.joined(separator: " "), target: e.canonical, entryID: e.id,
+                                  label: (["im Nachlauf bestätigt"] + $0.context.map { "nur neben " + $0 })
+                                    .joined(separator: ", "), realWord: $0.replacesProtectedWord) }
+        }
+        return shadow + open.filter(Self.isDue).sorted { ($1.sightings.count, $0.id) < ($0.sightings.count, $1.id) }
             .compactMap { p in
                 // a disputed target waits for its decision (the spelling first), then its pairs show
                 guard let e = entries.first(where: { $0.id == p.entryID && $0.status == .confirmed }),
@@ -138,18 +150,23 @@ public actor CorrectionLedger {
     }
     /// The click on a proposal: proven pairs active at once, others in probation (R-031); a real word only here.
     public func accept(_ s: Suggestion, context: [String]? = nil) async throws {
-        guard let p = pairs().first(where: { $0.id == s.id }) else { return }
+        guard let p = pairs().first(where: { $0.id == s.id }) else { return try await decide(s, .active, .accepted) }
         let status: VariantStatus = p.proven ? .active : .probation
         _ = try await lexicon.apply(.addVariant(entry: p.entryID, heard: p.heard, status: status, origin: .userClick,
                                                 protectedWord: p.realWord, context: context ?? p.context ?? []))
         try settle(s.id, .accepted)
     }
     /// "nicht mehr fragen".
-    public func reject(_ s: Suggestion) throws { try settle(s.id, .rejected) }
+    public func reject(_ s: Suggestion) async throws { try await decide(s, .retired, .rejected) }
     /// "richtiges Wort": the heard form is protected from now on.
     public func protect(_ s: Suggestion) async throws {
         _ = try await lexicon.apply(.protect(form: s.heard))
-        try settle(s.id, .protected)
+        try await decide(s, .retired, .protected)
+    }
+    /// The click on a shadow proposal sets the probation variant itself; a ledger pair gets its state.
+    private func decide(_ s: Suggestion, _ status: VariantStatus, _ state: LedgerState) async throws {
+        guard loaded(), file.shadow?[s.id] != nil else { return try settle(s.id, state) }
+        _ = try await lexicon.apply(.setVariant(entry: s.entryID, variant: s.id, status: status, reason: "schatten"))
     }
     /// A click in the correction window (N.2, I1, L1, L7): target, heard form, case, sighting; false if blocked.
     public func learn(heard: String, meant: String, realWord: Bool, context: [String] = [], contextAfter: Bool = true,

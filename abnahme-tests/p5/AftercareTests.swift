@@ -123,7 +123,7 @@ struct AftercareTests {
         let before = rig.names(in: lexicon)
         let (live, _) = try await recordCall(rig)
         let seen = try #require(await post.seen.first)
-        #expect(seen.terms.count <= 100)
+        #expect(seen.terms.count <= 300)  // ASSUMPTION owner 22.11.: recordings 300, dictations stay 100
         #expect(Set(seen.terms).isSubset(of: Set(terms)))
         #expect(try readDoc(live.url).value("fachbegriffe") == String(seen.terms.count))
         #expect(rig.names(in: lexicon) == before)

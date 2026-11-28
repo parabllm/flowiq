@@ -18,8 +18,7 @@ struct Args {
                 flags.insert(String(key.dropFirst(2)))
             }
         }
-        self.values = values
-        self.flags = flags
+        (self.values, self.flags) = (values, flags)
     }
     func url(_ key: String) throws(ToolError) -> URL {
         guard let value = values[key] else { throw ToolError("--\(key) fehlt") }

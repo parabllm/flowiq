@@ -27,6 +27,9 @@ die() { echo "bundle: $*" >&2; exit 1; }
 sign_mode="${FLOWIQ_SIGN:-auto}"
 case "$sign_mode" in auto | adhoc) ;; *) die "FLOWIQ_SIGN kennt nur adhoc, nicht: $sign_mode" ;; esac
 out="${FLOWIQ_BUILD_DIR:-build}"
+
+# 0. Preflight (28.11.): git clone, macOS, Xcode and Swift, each with one line of what to do. Read-only.
+scripts/vorpruefung.sh || exit 1
 mkdir -p local "$out" # local/ is private and gitignored; a fresh clone has none
 
 # 1. Guards: machine load, and the profile must not be busy recording, importing or uploading (R-050).
@@ -36,7 +39,8 @@ load=$(sysctl -n vm.loadavg | awk '{ print int($2) }')
 running_path="/$name.app/Contents/MacOS/FlowIQ"
 [ "$out" = build ] || running_path="$(cd "$out" && pwd)$running_path"
 running=$(pgrep -f "$running_path" | head -n 1 || true)
-[ -z "$running" ] || die "$name läuft noch (PID $running): erst über das Menü beenden, dann bauen"
+[ -z "$running" ] || die "$name läuft noch (PID $running, $(ps -o command= -p "$running" 2>/dev/null \
+  || echo "Pfad unbekannt")): erst über das Menü beenden, dann bauen"
 busy="$HOME/Library/Application Support/$support/laufend/.belegt"
 if [ -f "$busy" ]; then
   pid=$(sed -nE 's/.*"pid"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$busy" | head -n 1)

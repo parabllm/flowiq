@@ -97,8 +97,7 @@ public enum CloudGate {
         let openRouter = pieces.map { cut in  // without a cutter (`AudioPieces.cut`) OpenRouter is not offered
             OpenRouterBatch(keys: CloudKeys(keychain: keychain, profile: profile, provider: .openRouter),
                             speakerName: speakerName, badge: badge, permit: permit, send: OpenRouterBatch.post,
-                            cut: cut, catalog: models,
-                            costs: costs)
+                            cut: cut, catalog: models, costs: costs)
         }
         return CloudPost(elevenLabs: elevenLabs, openRouter: openRouter, policy: policy, log: log)
     }

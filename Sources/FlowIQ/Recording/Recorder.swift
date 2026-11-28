@@ -6,43 +6,82 @@ nonisolated struct CloudParts: Sendable {
     let log: EventLog, policy: CloudGate.Policy
     var order: CloudOrder? = nil  // development: the explicit order behind the switch (review W3)
 }
-/// The live file side of the router (M.3): accepted words go into the transcript, the shadow stays out.
+/// The live file side of the router (M.3): accepted words go into the transcript, the shadow stays out. Sections
+/// are joined into lines first (28.11.); the open line shows as "spricht gerade" and is written when it ends.
 nonisolated struct TranscriptSink: RouterSink {
     let transcript: LiveTranscript, speaker: String, started: Date, lost: FallbackFlag
+    let lines: Joined, german: Bool, log: EventLog  // `lines`: shared by the tracks of one recording (time order)
     func accepted(_ s: LiveSegment, from engine: LiveEngine) async {
-        await transcript.append(seconds: Int(s.words.first?.start ?? 0), speaker: speaker, text: s.text, from: engine)
+        if Phantoms.isOnly(s.text, german: german) {  // made up from silence: never a line, never joined into one
+            return log.record(LogEvent("phantom_dropped", ["where": "live", "chars": .int(Int64(s.text.count))])) }
+        await write(lines.close(speaker) { $0.feed(s) })
+        let n = lines.state.withLock { $0[speaker]?.fed }
+        await partial("", from: engine)
+        Task {  // nothing follows (silence, or the audio ended): the open line is written, a crash loses little
+            do { try await Task.sleep(for: LineJoiner.idle) } catch { return }
+            if lines.state.withLock({ $0[speaker]?.fed == n }) { await write(lines.close(speaker) { $0.flush() }) }
+        }
+    }
+    /// Every open line of the recording, before a note, a dictation's line, a source switch and the stop.
+    func flush() async { await write(lines.close(nil) { $0.flush() }) }
+    private func write(_ done: [Joined.Line]) async {
+        for l in done { await transcript.append(seconds: Int(l.seconds), speaker: l.speaker, text: l.text) }
     }
     func shadowed(_ segment: LiveSegment, from engine: LiveEngine) async {}
     func switched(at seconds: Double, to engine: LiveEngine, reason: SwitchReason) async {
+        await flush()
         await transcript.noteSwitch(seconds: Int(seconds), to: engine, reason: reason)
         lost.reason.withLock { $0 = engine == .appleLocal && reason != .manual ? reason : nil }
     }
     func partial(_ text: String, from engine: LiveEngine) async {
-        await transcript.setVolatile(seconds: Int(Date().timeIntervalSince(started)), speaker: speaker, text: text)
+        let (open, first) = lines.state.withLock { ($0[speaker]?.text ?? "", Int($0[speaker]?.first ?? 0)) }
+        let all = [open, text].filter { !$0.isEmpty }.joined(separator: " ")
+        if !all.isEmpty { await transcript.setVolatile(seconds: open.isEmpty ? Int(Date().timeIntervalSince(started))
+                                                       : first, speaker: speaker, text: all) }
     }
     func failed(at seconds: Double, _ trouble: LiveTrouble) async {  // Review M4: visible in the file, audio goes on
+        await flush()
         await transcript.note(seconds: Int(seconds), trouble.text)
     }
 }
 /// Why the cloud handed over to Apple (M.5 stage 2), nil while it writes or after a manual switch.
 nonisolated final class FallbackFlag: Sendable { let reason = Mutex<SwitchReason?>(nil) }
+/// The open lines of one recording, one joiner per speaker (review W2, 28.11.): a call's two tracks closed their
+/// lines independently, so a short answer stood before the long sentence it answered. Whenever a line is
+/// written, every other speaker's open line that began before it is closed first; the file stays in time order.
+nonisolated final class Joined: Sendable {
+    typealias Line = (seconds: Double, speaker: String, text: String)
+    let state = Mutex<[String: LineJoiner]>([:])
+    /// `step` on one speaker's joiner, or on all of them (nil); the closed lines in time order.
+    func close(_ speaker: String?, _ step: (inout LineJoiner) -> [(seconds: Double, text: String)]) -> [Line] {
+        state.withLock { all in
+            var out = (speaker.map { [$0] } ?? Array(all.keys)).flatMap { who in
+                step(&all[who, default: LineJoiner()]).map { Line($0.seconds, who, $0.text) } }
+            guard let from = out.map(\.seconds).min() else { return [] }
+            for (who, open) in all where !open.text.isEmpty && open.first <= from {
+                out += all[who]?.flush().map { Line($0.seconds, who, $0.text) } ?? []
+            }
+            return out.sorted { $0.seconds < $1.seconds }
+        }
+    }
+}
 /// Call and room (B.2, B.3, M.1 to M.6): files in `laufend/`, Apple live per track, ElevenLabs on top when chosen.
 actor Recorder {
     private typealias Track = (feed: CallLiveFeed, live: LiveSession, meter: TrackMeter,
-                               release: @Sendable () async -> Void)
+                               release: @Sendable () async -> Void, sink: TranscriptSink)
     private struct Active {
         let session: RecordingSession, transcript: LiveTranscript, started: Date, language: RecordingLanguage
         let tracks: [Track], device: String, lost: FallbackFlag
     }
     let paths: Paths, conductor: AudioConductor, log: EventLog, cloud: CloudParts, busy: BusyState
-    let terms: @Sendable () async -> [String]
+    let terms: @Sendable () async -> [String], models: ModelStore?
     private(set) var filing: Filing
     private var active: [SessionKind: Active] = [:], lock: RecordingLock?
     private var starting: Set<SessionKind> = [], stopWanted: Set<SessionKind> = []  // re-entrancy across awaits
     init(paths: Paths, conductor: AudioConductor, log: EventLog, filing: Filing, cloud: CloudParts, busy: BusyState,
-         terms: @escaping @Sendable () async -> [String]) {
+         terms: @escaping @Sendable () async -> [String], models: ModelStore? = nil) {
         (self.paths, self.conductor, self.log, self.filing) = (paths, conductor, log, filing)
-        (self.cloud, self.busy, self.terms) = (cloud, busy, terms)
+        (self.cloud, self.busy, self.terms, self.models) = (cloud, busy, terms, models)
     }
     /// A new storage place takes effect at once while nothing records (task 3).
     func use(_ next: Filing) -> Bool {
@@ -91,8 +130,9 @@ actor Recorder {
             _ = await session.stop(reason: .normal)
             throw error
         }
-        let me = Self.speaker, words = await terms(), lost = FallbackFlag()
-        let ready = await SpeechModels.installed(language)  // a missing model never falls back to German
+        let me = Self.speaker, words = await terms(), lost = FallbackFlag(), lines = Joined()
+        // a missing model never falls back to German; the read also tells menu and Einrichten (28.11.)
+        let ready = await (models ?? ModelStore(every: .zero, stall: .zero)).read([language])[language] == .installed
         var tracks: [Track] = [], device = ""
         do {  // a refused track gives back what the earlier ones took; the live file is rebuilt at the next start
             for track in kind == .call ? [TrackKind.microphone, .desktop] : [.microphone] {
@@ -104,14 +144,14 @@ actor Recorder {
                     (chunks, release) = (lease.chunks, { await lease.release() })
                 }
                 let sink = TranscriptSink(transcript: transcript, speaker: track == .microphone ? me : "Gegenseite",
-                                          started: started, lost: lost)
+                                          started: started, lost: lost, lines: lines, german: language == .de, log: log)
                 let apple: any LiveRecognizer = ready ? AppleLiveRecognizer()
                     : UnavailableRecognizer(.modelMissing(language))
                 let live = LiveSession(apple: apple, makeCloud: makeCloud(mode), sink: sink,
                                        clock: ContinuousClock(), usage: cloud.usage, room: kind == .room)
                 let meter = TrackMeter(track), feed = CallLiveFeed(track: track, chunks: chunks,
                                                                    live: [SessionFeed(session: live, meter: meter)])
-                tracks.append((feed, live, meter, release))
+                tracks.append((feed, live, meter, release, sink))
                 try await live.start(LiveSetup(language: language, terms: words, track: track, anchor: 0,
                                                previousText: nil, backlog: []), engine: engine)
                 feed.start()
@@ -136,6 +176,7 @@ actor Recorder {
         for t in a.tracks {
             await t.release()
             await t.live.finish()
+            await t.sink.flush()  // the open line of each track before the file is closed
             if await t.live.needsFileRun { fileRun = true }
         }
         if fileRun {  // Review M4: live was out, the text comes from the file run over the closed tracks
@@ -160,11 +201,6 @@ actor Recorder {
         for (kind, a) in active { for t in a.tracks { if let x = await t.live.trouble { out[kind] = x } } }
         return out
     }
-    /// "Sprachmodell laden": only on a click (review M4); true once the model is there.
-    func installModel(_ language: RecordingLanguage) async -> Bool {
-        await log.attempt("model_install_failed") { try await SpeechModels.install(language) }
-        return await SpeechModels.installed(language)
-    }
     /// Menu only since 16.11. (E with ⌘⌥ now means English): the writing source changes at once,
     /// Apple keeps running underneath (M.3).
     func toggleLive(_ kind: SessionKind) async {
@@ -180,6 +216,7 @@ actor Recorder {
     }
     func dictated(_ text: String, speaker: String) async {
         for a in active.values {
+            await a.tracks.first?.sink.flush()  // what was said before the dictation stands before it
             await a.transcript.append(seconds: Int(Date().timeIntervalSince(a.started)), speaker: speaker, text: text,
                                       dictation: true)
         }

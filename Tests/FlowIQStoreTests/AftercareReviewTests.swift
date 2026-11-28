@@ -20,9 +20,10 @@ struct AftercareReviewTests {
     }
 
     actor Usage: CloudUsage {
-        var seconds = 0.0
+        var seconds = 0.0, full = false
         func record(_ source: UsageSource, _ kind: UsageKind, seconds: Double) { self.seconds += seconds }
-        var limitReached: Bool { false }
+        var limitReached: Bool { full }
+        func fill(_ on: Bool) { full = on }
     }
 
     final class Clock: Sendable {
@@ -86,7 +87,7 @@ struct AftercareReviewTests {
         #expect(await rig.post.calls == AftercareReviewTests.limit)
         #expect(await rig.aftercare.visibleState == .paused(count: 1))
         #expect(try rig.field(file, "nachlauf") == "angehalten")
-        #expect(await rig.usage.seconds == 30 * Double(AftercareReviewTests.limit), "every sent run counts")
+        #expect(await rig.usage.seconds == 30, "a failed run counts once per job, not per try (22.11.)")
         await rig.later(1, .click)
         #expect(await rig.post.calls == AftercareReviewTests.limit + 1)
     }
@@ -295,5 +296,92 @@ struct AftercareReviewTests {
             #expect(text.contains("\"kind\":\"\(kind)\""), "\(kind)")
         }
         #expect(text.contains("\"words\":2") && text.contains("\"interventions\":1") && !text.contains("Worte"))
+    }
+
+    // MARK: 22.11., the measured after-run bugs
+
+    /// A room job of 277 min was refused 123 times (400) and every refusal counted in full: the month stood at
+    /// about 580 h, its limit was reached and the whole queue was held. A refusal is not billed and never counts;
+    /// a failure the service may have worked for counts once per job, the run that delivers counts as well.
+    @Test func aRefusalNeverCountsAndAFailedRunCountsOncePerJob() async throws {
+        let why = "400 invalid_parameters num_speakers"
+        let rig = try Rig([.rejected(why), .rejected(why), .quotaExhausted, .keyMissing, .server(status: 429),
+                           .server(status: 503), .server(status: 503), .piecesFailed, nil])
+        defer { rig.remove() }
+        _ = try await rig.room()
+        for _ in 0..<4 { await rig.later(90_000, .click) }
+        #expect(await rig.post.calls == 5)
+        #expect(await rig.usage.seconds == 0, "400, 402, 401 and 429 are refusals ahead of any work")
+        for _ in 0..<3 { await rig.later(90_000, .click) }
+        #expect(await rig.post.calls == 8)
+        #expect(await rig.usage.seconds == 30, "two 503 and one all-failed run: once for the job")
+        await rig.later(90_000, .click)
+        #expect(await rig.post.calls == 9)
+        #expect(await rig.queue.count == 0)
+        #expect(await rig.usage.seconds == 60, "the run that delivered counts")
+    }
+
+    /// A job once held at the month's limit was picked in every round, past its pause and its `due`: 123 tries
+    /// of one refused job within six minutes. Held only waits for the limit; a refusal is tried once until a click.
+    @Test func aHeldJobRunsOnceWhenTheLimitClearsAndThenKeepsItsPause() async throws {
+        let rig = try Rig([.rejected("400 invalid_parameters"), .server(status: 503), nil])
+        defer { rig.remove() }
+        await rig.usage.fill(true)
+        let file = try await rig.room()
+        await rig.later(60)
+        #expect(await rig.post.calls == 0, "nothing is sent at the limit")
+        #expect(try rig.field(file, "nachlauf") == "angehalten")
+        await rig.usage.fill(false)
+        for trigger in [AftercareTrigger.timer, .timer, .appStart, .networkBack] { await rig.later(60, trigger) }
+        #expect(await rig.post.calls == 1, "refused once, then it waits for a click")
+        #expect(await rig.aftercare.rejection != nil)
+        #expect(await rig.aftercare.visibleState == .paused(count: 1))
+        await rig.later(1, .click)
+        #expect(await rig.post.calls == 2)
+        await rig.later(200)
+        #expect(await rig.post.calls == 2, "after the 503 it waits its five minutes like any job")
+        await rig.later(200)
+        #expect(await rig.post.calls == 3)
+        #expect(try rig.field(file, "panotti_phase") == "final-elevenlabs")
+    }
+
+    /// The queue file of before the fix: held jobs, one refused for this app's own wrong room request, one refused
+    /// for another reason, one stuck after empty results of the loop. Loading releases each once.
+    @Test func jobsFromBeforeTheFixAreReleasedOnceWhenTheQueueLoads() async throws {
+        let rig = try Rig()
+        defer { rig.remove() }
+        let folder = rig.locations.dataFolder.appending(path: "nachlauf"), far = Date.distantFuture
+        func line(_ id: String, _ rest: String) -> String {
+            "{\"id\":\"\(id)\",\"audio\":[\"/kein/\(id).m4a\"],\"mode\":\"room\",\"language\":\"de\","
+                + "\"seconds\":30,\"attempts\":3,\(rest)}\n"
+        }
+        let stuck = "\"due\":\(far.timeIntervalSinceReferenceDate),\"paused\":true,\"held\":true"
+        let lines = line("own", stuck + ",\"reason\":\"400 num_speakers requires diarize: true\"")
+            + line("other", stuck + ",\"reason\":\"400 keyterms\"") + line("empty", stuck + ",\"empties\":3")
+            + line("held", "\"due\":0,\"paused\":false,\"held\":true")
+            + line("new", stuck + ",\"empties\":3,\"rev\":1")
+        try Data(lines.utf8).write(to: folder.appending(path: "warteschlange.jsonl"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let jobs = await PostQueue(folder: folder, fs: rig.fs, log: rig.log, now: { now }).jobs
+        func job(_ id: String) throws -> QueuedJob { try #require(jobs.first { $0.id == id }) }
+        #expect(jobs.count == 5 && jobs.allSatisfy { $0.rev == 1 })
+        let own = try job("own"), other = try job("other"), empty = try job("empty"), new = try job("new")
+        #expect(!own.held && !own.paused && own.due == now && own.reason == nil, "the room request is right now")
+        #expect(!other.held && other.paused && other.due == far && other.reason == "400 keyterms", "waits for a click")
+        #expect(!empty.held && !empty.paused && empty.due == now && empty.empties == nil)
+        #expect(try !job("held").held && job("held").due == now)
+        #expect(new.held && new.paused && new.due == far && new.empties == 3, "a job of the new version is left alone")
+    }
+
+    /// Between 19:16 and 19:50 UTC one job gave thousands of `empty` in a row. Only a real empty answer counts
+    /// towards the limit of empty results; trouble at the service in between starts the count again.
+    @Test func troubleAtTheServiceNeverLeavesAJobStuckAsEmpty() async throws {
+        let rig = try Rig([.empty, .empty, .server(status: 200), .empty, .empty, nil])
+        defer { rig.remove() }
+        let file = try await rig.room()
+        for _ in 0..<5 { await rig.later(4000) }
+        #expect(await rig.post.calls == 6)
+        #expect(try rig.field(file, "panotti_phase") == "final-elevenlabs")
+        #expect(await rig.usage.seconds == 60, "the failed tries once, the delivered run once")
     }
 }

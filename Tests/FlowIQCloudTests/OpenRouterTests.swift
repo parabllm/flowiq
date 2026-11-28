@@ -72,6 +72,17 @@ struct OpenRouterTests {
         #expect(options?["num_speakers"] as? Int == 8)
     }
 
+    /// 22.11.: the term list may grow past 100 for ElevenLabs one day; this service has no documented limit and
+    /// keeps the 100 it was run with, in the given order.
+    @Test func atMostAHundredTermsGoToOpenRouter() async throws {
+        let service = Service { _, _ in (Self.json(["words": [Self.word("hallo", 1, "speaker_0")]]), 200) }
+        let terms = (0..<150).map { "Wort\($0)" }
+        let job = PostJob(audio: [URL(filePath: "/nonexistent/raum.m4a")], language: "de", terms: terms, mode: .room)
+        _ = try await Self.batch(service, seconds: 30).run(job, model: "elevenlabs/scribe-v2")
+        #expect(OpenRouterBatch.termLimit == 100)
+        #expect(try service.bodies().first?["keyterms"] as? [String] == Array(terms.prefix(100)))
+    }
+
     /// The documented answer names a speaker as a number (`speaker`) or as `speaker_label`, not as `speaker_id`.
     @Test func speakersAsNumbersOrLabelsStayApart() async throws {
         let numbers = Service { _, _ in
@@ -105,8 +116,11 @@ struct OpenRouterTests {
         }
         let result = try await Self.batch(service).run(Self.job(), model: "elevenlabs/scribe-v2")
         #expect(service.requests.withLock { $0.count } == 2)
-        #expect(result.segments.map(\.text) == ["eins naht zwei drei"])
-        #expect(result.segments.map(\.speaker) == ["speaker_0"] && result.source == "openrouter/elevenlabs/scribe-v2")
+        // since 22.11. a silence starts a new contribution, so the four words (minutes apart) are four lines
+        #expect(result.segments.map(\.text) == ["eins", "naht", "zwei", "drei"])
+        #expect(result.segments.map(\.start) == [100, 595, 605, 990])
+        #expect(result.speakersDetected == 1 && result.segments.allSatisfy { $0.speaker == "speaker_0" })
+        #expect(result.source == "openrouter/elevenlabs/scribe-v2")
     }
 
     @Test func aPieceThatFailsTwiceIsMarkedTheRestStays() async throws {
@@ -125,8 +139,10 @@ struct OpenRouterTests {
         let costs = UsageMeter(folder: FileManager.default.temporaryDirectory.appending(path: "flowiq-or-\(UUID())"),
                                fs: SafeFS(confinedTo: FileManager.default.temporaryDirectory))
         let result = try await Self.batch(service, costs: costs).run(Self.job(), model: "elevenlabs/scribe-v2")
-        #expect(result.segments.map(\.text) == ["erster teil zweiter teil"] && result.speakersDetected == 1)
-        #expect(result.segments.map(\.speaker) == ["Raum"], "a model without speakers names the track")
+        // since 22.11. each piece is its own line with its own start (a contribution ends after a minute at most)
+        #expect(result.segments.map(\.text) == ["erster teil", "zweiter teil"] && result.speakersDetected == 1)
+        #expect(result.segments.map(\.start) == [0, 590])
+        #expect(result.segments.map(\.speaker) == ["Raum", "Raum"], "a model without speakers names the track")
         let expected = 0.2196 * (610 + 910) / 3600  // catalog price per hour, windows 0..<610 and 590..<1500
         #expect(abs(await costs.costUSD("openrouter") - expected) < 1e-9)
     }
@@ -183,5 +199,66 @@ struct OpenRouterTests {
         #expect(list.map(\.id).sorted() == ["elevenlabs/scribe-v2", "microsoft/mai-transcribe-2",
                                             "moondream/parakeet-ultra", "x-ai/grok-stt-2.0"])
         #expect(OpenRouterModels.load(nil) == OpenRouterModels.fallback)
+    }
+
+    /// 22.11.: a call's microphone words arrive before the desktop words. Grouped in arrival order the whole
+    /// microphone track was one line at its first second (one line of 28,188 characters in a call of 50 min).
+    @Test func contributionsFollowTheTimeNotTheOrderOfArrival() {
+        func w(_ at: Double, _ who: String, _ text: String) -> OpenRouterBatch.Word { (at, at + 0.4, who, text) }
+        let far = "Gegenseite (speaker_0)", third = "Gegenseite (speaker_1)"
+        let mic = [w(1, "Anna", "guten"), w(1.5, "Anna", "Tag."), w(20, "Anna", "ja"), w(20.5, "Anna", "gern.")]
+        let desktop = [w(5, far, "hallo"), w(5.5, far, "Anna."), w(30, third, "danke.")]
+        let t = PostTranscript.grouped(mic + desktop, source: "test")
+        #expect(t.segments.map(\.text) == ["guten Tag.", "hallo Anna.", "ja gern.", "danke."])
+        #expect(t.segments.map(\.start) == [1, 5, 20, 30] && t.speakersDetected == 3)
+        #expect(t.segments.map(\.speaker) == ["Anna", far, "Anna", third])
+    }
+
+    /// One voice without a change of speaker (room without labels, dictation) was always one single line.
+    @Test func aPauseOrALongContributionStartsANewLine() {
+        let quiet: [OpenRouterBatch.Word] = [(0, 0.4, "Raum", "eins"), (1.8, 2.2, "Raum", "zwei"),
+                                             (3.8, 4.2, "Raum", "drei")]
+        #expect(PostTranscript.grouped(quiet, source: "t").segments.map(\.text) == ["eins zwei", "drei"],
+                "1.4 s of silence stay together, 1.6 s part")
+        let talk: [OpenRouterBatch.Word] = (0..<100).map {  // a word a second, every tenth ends a sentence
+            (Double($0), Double($0) + 0.9, "Raum", $0 % 10 == 9 ? "Ende." : "wort")
+        }
+        #expect(PostTranscript.grouped(talk, source: "t").segments.map(\.start) == [0, 30, 60, 90],
+                "the first sentence end past 30 s")
+        let endless = talk.map { ($0.start, $0.end, $0.speaker, "wort") }
+        #expect(PostTranscript.grouped(endless, source: "t").segments.map(\.start) == [0, 60], "60 s at the latest")
+    }
+
+    /// 22.11.: a room recording is a microphone file; it was sent with `num_speakers` but `diarize: false` and
+    /// refused (400 "num_speakers requires diarize: true"). The number of speakers only goes with `diarize`.
+    @Test func onlyASeparatedRoomNamesItsNumberOfSpeakers() async throws {
+        let service = Service { _, _ in (Self.json(["words": [Self.word("hallo", 1, "speaker_0")]]), 200) }
+        var voices: [String] = []
+        for (mode, file) in [(RecordingMode.room, "mikrofon.m4a"), (.dictation, "diktat.aac"),
+                             (.call, "mikrofon.m4a"), (.call, "desktop.m4a"), (.device, "rekorder.m4a")] {
+            let batch = try Self.batch(service, seconds: 30)
+            voices += try await batch.run(Self.job(mode, file), model: "elevenlabs/scribe-v2").segments.map(\.speaker)
+        }
+        #expect(voices == ["speaker_0", "Anna", "Anna", "Gegenseite (speaker_0)", "speaker_0"])
+        let sent = try service.bodies().map { body -> [Int] in
+            let provider = body["provider"] as? [String: Any], options = provider?["options"] as? [String: Any]
+            let speakers = (options?["elevenlabs"] as? [String: Any])?["num_speakers"] as? Int
+            return [body["diarize"] as? Bool == true ? 1 : 0, speakers ?? 0]
+        }
+        #expect(sent == [[1, 8], [0, 0], [0, 0], [1, 0], [1, 0]])
+    }
+
+    /// A 200 that carries an error instead of a transcript is a failed piece, not an empty result (which would
+    /// leave the job stuck after three of them); used-up credits (401 with the word) pause it as quota.
+    @Test func anErrorInsideA200IsAFailedPieceAndUsedUpCreditsAreQuota() async throws {
+        let wrapped = Service { _, _ in (Self.json(["error": ["code": 502, "message": "provider error"]]), 200) }
+        await #expect(throws: PostFailure.piecesFailed) {
+            try await Self.batch(wrapped, seconds: 30).run(Self.job(), model: "elevenlabs/scribe-v2")
+        }
+        #expect(wrapped.requests.withLock { $0.count } == 2, "tried twice like any failed piece")
+        let broke = Service { _, _ in (Self.json(["error": ["code": 401, "message": "quota_exceeded"]]), 401) }
+        await #expect(throws: PostFailure.quotaExhausted) {
+            try await Self.batch(broke, seconds: 30).run(Self.job(), model: "elevenlabs/scribe-v2")
+        }
     }
 }

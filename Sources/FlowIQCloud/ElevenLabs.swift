@@ -184,22 +184,21 @@ public struct ElevenLabsBatch: PostProcessor {
     var speakerName = "Ich", badge: CloudBadge? = nil
     /// Only `CloudGate.batchService` builds it, so the policy is asked before every upload (review 15.11.).
     var send = OpenRouterBatch.post  // the wire; tests put an artificial service here
+    static let endpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text")
     public func process(_ job: PostJob) async throws -> PostTranscript {
         guard job.choice != nil ? true : await permit(job.mode) else { throw PostFailure.notAllowed }
-        guard let key = keys.current, let endpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text") else {
-            throw PostFailure.keyMissing
-        }
+        guard let key = keys.current, let endpoint = Self.endpoint else { throw PostFailure.keyMissing }
         let id = UUID().uuidString
         badge?.uploadStarted(id: id, mode: job.mode)
         defer { badge?.uploadFinished(id: id) }
-        var words: [(start: Double, speaker: String, text: String)] = []
+        var words: [OpenRouterBatch.Word] = []
         for file in job.audio {
-            let mic = file.lastPathComponent.contains("mikrofon") || job.mode == .dictation
+            let mic = PostTranscript.own(file, job)
             for word in try await upload(file, job, key: key, endpoint: endpoint, diarize: !mic)
             where word["type"] as? String == "word" {
-                let speaker = word["speaker_id"] as? String ?? "speaker_0"
-                words.append((word["start"] as? Double ?? 0, PostTranscript.who(speaker, mic: mic, job, speakerName),
-                              word["text"] as? String ?? ""))
+                let who = PostTranscript.who(word["speaker_id"] as? String ?? "speaker_0", mic: mic, job, speakerName)
+                let start = word["start"] as? Double ?? 0
+                words.append((start, word["end"] as? Double ?? start, who, word["text"] as? String ?? ""))
             }
         }
         return PostTranscript.grouped(words, source: name)
@@ -207,22 +206,20 @@ public struct ElevenLabsBatch: PostProcessor {
     /// One multipart upload; the key only as `xi-api-key` header (M.7); the file part names its type (16.11.).
     func upload(_ file: URL, _ job: PostJob, key: String, endpoint: URL,
                 diarize: Bool) async throws -> [[String: Any]] {
-        let boundary = UUID().uuidString
+        let boundary = UUID().uuidString, speakers = diarize && job.mode == .room  // refused without diarize (22.11.)
         let fields = [("model_id", "scribe_v3"), ("language_code", job.language), ("diarize", String(diarize)),
-                      ("timestamps_granularity", "word")] + (job.mode == .room ? [("num_speakers", "8")] : [])
+                      ("timestamps_granularity", "word")] + (speakers ? [("num_speakers", "8")] : [])
             + job.terms.map { ("keyterms", $0) }
-        let part = { (head: String) in
-            Data("--\(boundary)\r\nContent-Disposition: form-data; name=\(head)\r\n\r\n".utf8)
-        }
+        let part = { (h: String) in Data("--\(boundary)\r\nContent-Disposition: form-data; name=\(h)\r\n\r\n".utf8) }
         var body = fields.reduce(Data()) { $0 + part("\"\($1.0)\"") + Data("\($1.1)\r\n".utf8) }
         body += part("\"file\"; filename=\"audio.\(file.pathExtension)\"\r\nContent-Type: application/octet-stream")
         body += try Data(contentsOf: file) + Data("\r\n--\(boundary)--\r\n".utf8)
         var request = URLRequest(url: endpoint)
         (request.httpMethod, request.timeoutInterval, request.httpBody) = ("POST", 900, body)
-        request.setValue(key, forHTTPHeaderField: "xi-api-key")
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.allHTTPHeaderFields = ["xi-api-key": key, "Content-Type": "multipart/form-data; boundary=\(boundary)"]
         let (data, status) = try await send(request)
         guard status == 200 else { throw OpenRouterBatch.failure(status, data) }
-        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["words"] as? [[String: Any]] ?? []
+        let words = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["words"] as? [[String: Any]]
+        return try words ?? { throw PostFailure.server(status: status) }()  // no transcript is no empty result (22.11.)
     }
 }

@@ -37,6 +37,9 @@ nonisolated struct Runtime: Sendable {
     /// With a settings problem nothing is registered or unregistered; the skip is logged as an error.
     @concurrent
     func applyLoginItem(_ decision: LaunchAtLogin.Decision) async {
+        if Self.isBuildCopy(Bundle.main.bundleURL) {  // only the installed copy stands in the login items (28.11.)
+            return log.record(LogEvent("login_item", ["outcome": "skipped_build_copy"]))
+        }
         guard case .apply(let enabled) = decision else {
             if case .leaveUnchanged(let problem) = decision {
                 log.record(LogEvent("login_item", level: .error,
@@ -48,6 +51,20 @@ nonisolated struct Runtime: Sendable {
         var fields: [String: LogValue] = ["enabled": .bool(enabled), "outcome": .string(result.outcome.rawValue)]
         if let error = result.error { fields["error"] = .string(error) }
         log.record(LogEvent("login_item", level: result.outcome == .failed ? .error : .info, fields))
+    }
+    /// Not the installed copy (28.11.): the hidden bundle an aborted install left behind, or a build anywhere below
+    /// a folder with `Package.swift` (review W4: also trial builds in `local/build-*`). `~/Applications` and
+    /// `/Applications` always count as installed. Such a copy never registers for login and says so in the menu.
+    static func isBuildCopy(_ bundle: URL, exists: (String) -> Bool = FileManager.default.fileExists,
+                            home: URL = .homeDirectory) -> Bool {
+        let folder = bundle.deletingLastPathComponent(), parts = folder.pathComponents.dropFirst()
+        let installed = [home.path + "/Applications", "/Applications"].contains(folder.path)
+        return bundle.lastPathComponent.hasPrefix(".") || !installed && parts.indices.contains { i in
+            exists("/" + parts[...i].joined(separator: "/") + "/Package.swift") }
+    }
+    /// Further copies LaunchServices knows, only those that still exist; shown in Einrichten, never deleted here.
+    static func otherCopies(_ found: [URL], own: URL, exists: (String) -> Bool) -> [URL] {
+        found.filter { $0.standardizedFileURL.path != own.standardizedFileURL.path && exists($0.path) }
     }
     @concurrent
     func sample(_ reason: String) async {

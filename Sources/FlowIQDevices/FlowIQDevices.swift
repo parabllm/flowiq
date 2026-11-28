@@ -96,9 +96,7 @@ public struct ThrottleGate: Sendable {
     public static let open = ThrottleGate { [] }
     /// False when cancelled while waiting.
     func pass() async -> Bool {
-        while await busy().contains(.dictation) {
-            do { try await Task.sleep(for: pause) } catch { return false }
-        }
+        while await busy().contains(.dictation) { do { try await Task.sleep(for: pause) } catch { return false } }
         if await busy().contains(.recording) { await Task.yield() }
         return true
     }

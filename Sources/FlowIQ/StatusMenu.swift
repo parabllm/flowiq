@@ -17,6 +17,10 @@ nonisolated enum AppAlert: Equatable, Sendable {
     case paused(SessionKind, String)
     /// A recorder is plugged in while the switch is off, or a volume only may be one (16.11.).
     case recorderOff(String), recorderUnknown(String)
+    /// A speech model that is not installed (28.11.); `dictation`: a dictation just failed because of it.
+    case modelMissing(RecordingLanguage, ModelState, dictation: Bool)
+    /// Two copies (28.11.): this one runs from the build folder (`other` nil), or a second one was not started.
+    case copy(running: String, other: String?)
     var text: String {
         switch self {
         case .micSilent: "Mikrofon liefert keinen Ton"
@@ -45,6 +49,12 @@ nonisolated enum AppAlert: Equatable, Sendable {
         case .recorderOff(let name): "Rekorder „\(name)“ erkannt, der Geräte-Import ist aus"
         case .recorderUnknown(let name): "„\(name)“ eingesteckt, als Rekorder nicht sicher erkannt"
         case .paused(let kind, let span): "\(kind.rawValue) war von \(span) pausiert, läuft weiter"
+        case .copy(_, nil): "Läuft aus dem Bau-Ordner, nicht installiert"
+        case .copy(let running, let other?):
+            "FlowIQ läuft schon aus \(running).\nDie Kopie unter \(other) wurde nicht gestartet."
+        case .modelMissing(let l, let state, let dictation):
+            (dictation ? "Diktat nicht erkannt: " : "") + "Sprachmodell \(l.word) " + (state == .downloadable ? "fehlt"
+                : state == .unsupported ? "fehlt: Sprache auf diesem Mac nicht verfügbar" : "nicht geladen")
         }
     }
     var choosesMic: Bool {
@@ -58,7 +68,7 @@ nonisolated enum AppAlert: Equatable, Sendable {
     var rank: Int {
         switch self {
         case .problem, .micSilent, .noDesktop, .micLost: 0
-        case .permission, .tapStopped, .panottiKeys: 1
+        case .permission, .tapStopped, .panottiKeys, .modelMissing: 1
         case .postWaiting, .notInserted, .paused: 3
         default: 2
         }
@@ -82,7 +92,10 @@ nonisolated enum AppAlert: Equatable, Sendable {
         case .folderMissing: ("Ordner wählen …", .chooseFolder)
         case .problem: ("Einrichten …", .setup)  // a failed start or save: permissions and folders come first
         case .trouble(.modelMissing(let l)): ("Sprachmodell laden", .installModel(l))  // only on this click (M4)
-        case .trouble: ("", nil)
+        case .modelMissing(let l, .downloadable, _), .modelMissing(let l, .failed, _):
+            ("Sprachmodell laden", .installModel(l))
+        case .copy(let running, let other): ("Im Finder zeigen", .reveal(URL(filePath: other ?? running)))
+        case .trouble, .modelMissing: ("", nil)
         case .panottiKeys: ("Ersatztasten …", .settings)  // FlowIQ rests until Panotti ends or other keys are set
         }
     }
@@ -93,7 +106,7 @@ nonisolated enum MenuAction: Equatable, Sendable {
     case insertLast, correctLast, open(URL), openAll, words, settings, setup, quit, selfTest, openWindow
     case liveDefault(RecordingMode), post(RecordingMode), keyField, mic(String?), retryPost, chooseFolder, reconnect
     case installModel(RecordingLanguage), allowScreen  // the system question, then the setting (16.11.)
-    case recognizeAgain, retryImport, dismissPause(SessionKind), enableImport, devices
+    case recognizeAgain, retryImport, dismissPause(SessionKind), enableImport, devices, reveal(URL)
 }
 
 nonisolated struct RecentTranscript: Equatable, Sendable { let url: URL, kind: SessionKind, date: Date }
@@ -317,9 +330,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         (item.target, item.state, item.attributedTitle) = (self, e.checked ? .on : .off, Self.title(e))
         item.isEnabled = e.kind != .info && (e.action != nil || e.submenu != nil)
         item.representedObject = e.action.map(ActionBox.init)
-        if let key = e.key {
-            item.keyEquivalentModifierMask = StatusMenuModel.modifiers(key, alternate: alternate)
-        }
+        if let key = e.key { item.keyEquivalentModifierMask = StatusMenuModel.modifiers(key, alternate: alternate) }
         if let symbol = e.symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         if let n = e.badge { item.badge = NSMenuItemBadge(count: n) }
         if let sub = e.submenu {

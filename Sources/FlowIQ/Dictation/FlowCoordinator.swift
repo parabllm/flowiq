@@ -57,15 +57,15 @@ public actor FlowCoordinator {
         }
     }
     private func start(_ envelope: InputEnvelope) {
-        guard active == nil else { return }
+        if let s = active, s.session < envelope.session { active = nil; Task { await finish(s, .escape) } }
+        guard active == nil else { return }  // a stop got lost: drop that one, never hang (23.11.)
         let d = Dictation(id: Self.newID(), session: envelope.session, before: lastTurn,
                           eventNanos: envelope.eventNanos)
         lastTurn = d.turn
         d.timeline.mark(.keyDown, at: MachTime.ticks(nanos: envelope.eventNanos))
         d.timeline.mark(.callback, at: envelope.callbackTicks)
         if let pillTicks = envelope.pillTicks { d.timeline.mark(.pillShown, at: pillTicks) }
-        active = d
-        running += 1
+        (active, running) = (d, running + 1)
         d.opened = Task { await self.open(d) }
     }
     private func open(_ d: Dictation) async -> Opened? {
@@ -145,7 +145,7 @@ public actor FlowCoordinator {
             return done(d, ending: ending.rawValue)
         }
         var run = await opened.recognition.value
-        if run.recognition == nil || pumped.overflowed, let url = opened.url {
+        if run.failure != "model_missing", run.recognition == nil || pumped.overflowed, let url = opened.url {
             log.record(LogEvent("dictation_file_run", ["reason": .string(run.failure ?? "overflow")]))
             let file = await recognizer.recognizeFile(url)
             if file.recognition != nil { run = file }
@@ -156,6 +156,16 @@ public actor FlowCoordinator {
             await write(JournalEntry("recognized", id: d.id, ["failure": .string(run.failure ?? "none")]))
             input.settlePill(.failed, session: d.session)
             return done(d, ending: "recognizer_failed")
+        }
+        // Only "you" (28.11., review W1): not inserted, a failure the user sees, audio kept; the after-run gets it too
+        if case let said = recognition.text, Phantoms.isOnly(said, german: true) {
+            log.record(LogEvent("phantom_dropped", ["where": "dictation", "chars": .int(Int64(said.count))]))
+            await write(JournalEntry("recognized", id: d.id, ["failure": .string("phantom")]))
+            if let url = opened.url {
+                await observer?.inserted(DictationJob(id: d.id, audio: url, language: "de", insertedText: "",
+                                                      seconds: pumped.report?.seconds ?? 0))
+            }
+            input.settlePill(.failed, session: d.session); return done(d, ending: "phantom")
         }
         let processed = await text.process(recognition)
         d.timeline.mark(.textStage)

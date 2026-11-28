@@ -64,17 +64,17 @@ public final class InputService: Sendable {
     private func step(_ at: UInt64, _ change: (inout GestureMachine) -> [InputAction]) {
         let callback = MachTime.now()
         var pillTicks: UInt64?
-        let (actions, session, pending) = state.withLock { s -> ([InputAction], UInt64, UInt64?) in
-            s.tick?.cancel()
-            let actions = change(&s.machine)
-            for action in actions where [.start, .cancel, .chordAbort].contains(action) {
+        let (actions, pending) = state.withLock { s -> ([(InputAction, UInt64)], UInt64?) in
+            s.tick?.cancel()  // each action keeps its own session: a late tap stop before a new start ends the old
+            let actions = change(&s.machine).map { action in  // one (23.11., else the coordinator hung for good)
                 if action == .start { s.session += 1 }
-                pill.set(action == .start ? .dictating : .hidden)
-                pillTicks = MachTime.now()
+                if [.start, .cancel, .chordAbort].contains(action) { pill.set(action == .start ? .dictating : .hidden) }
+                if [.start, .cancel, .chordAbort].contains(action) { pillTicks = MachTime.now() }
+                return (action, s.session)
             }
-            return (actions, s.session, s.machine.pendingStop)
+            return (actions, s.machine.pendingStop)
         }
-        for action in actions {
+        for (action, session) in actions {
             if action == .chordAbort { log.record(LogEvent("chord_abort", ["session": .int(Int64(session))])) }
             output.yield(InputEnvelope(action: action, eventNanos: at, callbackTicks: callback, pillTicks: pillTicks,
                                        session: session))

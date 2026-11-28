@@ -8,14 +8,13 @@ do {
     case "erkennen": try await Recognize.run(args)
     case "nachlauf-vergleich": try await Compare.run(args)
     case "desktop-probe": try await DesktopProbe.run(args)
-    default: throw ToolError("Befehle: replay, schutzliste, erkennen, nachlauf-vergleich, desktop-probe (A.13)")
+    case "lexikon-import": print(try await LexiconImport.run(args).joined(separator: "\n"))
+    default: throw ToolError("replay, schutzliste, erkennen, nachlauf-vergleich, desktop-probe, lexikon-import (A.13)")
     }
-} catch let error as ToolError {
-    FileHandle.standardError.write(Data("flowiq-tool: \(error.text)\n".utf8))
-    exit(64)
 } catch {
-    FileHandle.standardError.write(Data("flowiq-tool: \(error)\n".utf8))
-    exit(1)
+    let known = error as? ToolError
+    FileHandle.standardError.write(Data("flowiq-tool: \(known?.text ?? "\(error)")\n".utf8))
+    exit(known == nil ? 1 : 64)
 }
 
 /// `schutzliste --history <json> [--wurzel <ordner>]`: freezes the system dictionary's answers (P1).

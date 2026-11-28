@@ -100,9 +100,11 @@ public struct PostTranscript: Sendable {
 public enum PostFailure: Error, Sendable, Equatable {
     case networkDown, quotaExhausted, keyMissing, server(status: Int), empty, notAllowed, piecesFailed
     case rejected(String)  // 400 or 422: the request itself is wrong, a retry cannot help; the service's reason
-    /// The audio left the Mac before this failure, so it counts as usage (R-101).
+    /// The service may have worked through the audio before this failure (5xx, a 200 without transcript, an empty or
+    /// all-failed result): it counts as usage, once per job (R-101). A refusal ahead of any work (400, 401, 402,
+    /// 403, 422, 429, as quota, key or `rejected`) is not billed and never counts; nor does a lost connection (22.11.).
     public var sent: Bool {
-        switch self { case .server, .rejected, .empty, .piecesFailed: true; default: false }
+        switch self { case .server(let s): s >= 500 || s == 200; case .empty, .piecesFailed: true; default: false }
     }
 }
 

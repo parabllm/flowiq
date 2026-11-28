@@ -14,7 +14,8 @@ public enum ReviewDecision: Sendable, Equatable { case reactivate, retire, retar
 
 public enum LexiconChangeRequest: Sendable {
     /// Confirms an entry with this spelling; a new one when no entry has the same key.
-    case confirmEntry(canonical: String, kind: EntryKind = .name, origin: EntryOrigin = .userClick)
+    case confirmEntry(canonical: String, kind: EntryKind = .name, origin: EntryOrigin = .userClick,
+                      family: String? = nil)
     case addVariant(entry: String, heard: [String], status: VariantStatus, origin: VariantOrigin = .userClick,
                     protectedWord: Bool = false, context: [String] = [])
     case setVariant(entry: String, variant: String, status: VariantStatus, reason: String)
@@ -49,7 +50,7 @@ public actor LexiconStore {
     private let fs: SafeFS, log: EventLog, now: @Sendable () -> Date
     private var file = File()
     private var state: Bool?  // nil: not loaded yet, false: unreadable
-    private var cached: TextStage?
+    private let live = Mutex<TextStage?>(nil), memory = Mutex(ProbationMemory())
     public init(folder: URL, fs: SafeFS, log: EventLog, now: @escaping @Sendable () -> Date = { Date() }) {
         (self.folder, self.fs, self.log, self.now) = (folder, fs, log, now)
     }
@@ -71,6 +72,7 @@ public actor LexiconStore {
         guard loaded() else { throw Unreadable() }
         file.version += 1
         try fs.replace(url, json: file)
+        _ = stage()  // built here, off the dictation's way: `current` hands it out
     }
     /// Replaces the whole content with starting entries and families (first run, tests, seeding run).
     public func seed(_ entries: [CanonEntry], families: [FamilyRule] = []) throws {
@@ -94,10 +96,14 @@ public actor LexiconStore {
     /// The stage on the current lexicon and the familiar forms, rebuilt only when the version changed (N.4).
     public func stage(_ config: TextStageConfig = TextStageConfig()) -> TextStage {
         guard loaded() else { return stage(File(), config: config) }
-        if let cached, cached.lexicon.version == file.version, cached.config == config { return cached }
+        if let s = live.withLock({ $0 }), s.lexicon.version == file.version, s.config == config { return s }
         let fresh = stage(file, config: config)
-        cached = fresh
+        if config == TextStageConfig() { live.withLock { $0 = fresh } }
         return fresh
+    }
+    /// The stage for a dictation: the last one built, read without the actor, so never behind probation or a save.
+    public nonisolated func current() async -> TextStage {
+        if let stage = live.withLock({ $0 }) { stage } else { await stage() }
     }
     /// Every entry with every status and every variant.
     public func entries() -> [CanonEntry] { loaded() ? file.entries : [] }
@@ -201,34 +207,47 @@ public actor LexiconStore {
             }
         }
     }
-    /// The probation run (A.7, N.3): evidence per target; promotes, retires, stills (S5), "ruhend" after 90 days (S7).
-    public func runProbation(over history: [JournalView]) throws {
+    /// The probation run (A.7, N.3): reads only dictations it has not seen (`fresh`: all, the reference), outside
+    /// the actor, and enters the verdicts in one short step. A lexicon that changed meanwhile gets no verdict for
+    /// its older state: the run counts again.
+    public nonisolated func runProbation(over history: [JournalView], fresh: Bool = false) async throws {
+        let started = ContinuousClock.now
+        var read = 0
+        for _ in 0..<3 {
+            let (version, entries) = await (snapshot().version, entries())  // the version first: older at worst
+            var known = fresh ? ProbationMemory() : memory.withLock { $0 }
+            let rulings = Probation.rulings(entries, over: history, memory: &known)
+            memory.withLock { $0 = known }
+            read += known.read
+            guard try await settle(rulings, at: version) else { continue }
+            return log.record(LogEvent("probation_run", [
+                "ms": .double((ContinuousClock.now - started).inSeconds * 1_000), "new": .int(Int64(read)),
+                "dictations": .int(Int64(history.count))]))
+        }
+        log.record(LogEvent("probation_skipped"))
+    }
+    /// Promotes, retires, stills (S5), "ruhend" after 90 days (S7); false when the lexicon is past `version`.
+    @discardableResult
+    func settle(_ rulings: [Ruling], at version: Int? = nil) throws -> Bool {
         guard loaded() else { throw Unreadable() }
+        guard version ?? file.version == file.version else { return false }
         let today = Int(now().timeIntervalSince1970 / 86_400)
-        for entry in file.entries where entry.status == .confirmed {
-            let seen = Dictionary(entry.hearingVariants.map { v in
-                (v.id, history.indices.filter { Probation.fits(v, history[$0]) > 0 })
-            }) { a, _ in a }
-            let pooled = entry.hearingVariants.filter { !$0.replacesProtectedWord && $0.status != .suspended
-                && $0.status != .retired }.flatMap { seen[$0.id] ?? [] }
-            let proven = CorrectionRules.proven(entry)
-                || pooled.count >= Probation.minHits && Set(pooled).count >= Probation.minDictations
-            for v in entry.hearingVariants {
-                let mine = seen[v.id, default: []].map { history[$0] }  // evaluate only sees records where v fits
-                switch (v.status, Probation.evaluate(v, over: mine, target: entry.canonical, proven: proven)) {
-                case (.probation, .promote):
-                    try apply(.setVariant(entry: entry.id, variant: v.id, status: .active, reason: "bewaehrt"))
-                case (.probation, .reject): try still(entry: entry.id, variant: v.id, .retired, reason: "geschuetzt")
-                case (.active, .reject): try still(entry: entry.id, variant: v.id, .suspended, reason: "geschuetzt")
-                case (.active, .retire): try still(entry: entry.id, variant: v.id, .retired, reason: "abgelehnt")
-                case (.active, .suspend): try still(entry: entry.id, variant: v.id, .suspended, reason: "abgelehnt")
-                case (.active, _): try touch(entry.id, v, days: mine.map(\.day), today)
-                default: continue
-                }
+        for r in rulings {
+            let v = r.variant
+            switch (v.status, r.verdict) {
+            case (.probation, .promote) where !v.replacesProtectedWord:  // a real word: only the after-runs
+                try apply(.setVariant(entry: r.entry, variant: v.id, status: .active, reason: "bewaehrt"))
+            case (.probation, .reject): try still(entry: r.entry, variant: v.id, .retired, reason: "geschuetzt")
+            case (.active, .reject): try still(entry: r.entry, variant: v.id, .suspended, reason: "geschuetzt")
+            case (.active, .retire): try still(entry: r.entry, variant: v.id, .retired, reason: "abgelehnt")
+            case (.active, .suspend): try still(entry: r.entry, variant: v.id, .suspended, reason: "abgelehnt")
+            case (.active, _): try touch(r.entry, v, days: r.days, today)
+            default: continue
             }
         }
         file.probationAt = now()
         try save()
+        return true
     }
     /// Last hit and hit count of an active variant; 90 days without a hit: "ruhend" on "Zum Prüfen" (S7).
     private func touch(_ entry: String, _ variant: HearingVariant, days: [Int], _ today: Int) throws {
@@ -258,7 +277,7 @@ public actor LexiconStore {
             entries.firstIndex { LexiconSnapshot.key($0.canonical) == key && $0.status != .retired }
         }
         switch request {
-        case .confirmEntry(let canonical, let kind, let origin):
+        case .confirmEntry(let canonical, let kind, let origin, let family):
             if let i = same(LexiconSnapshot.key(canonical)) {
                 // L1: a confirmed spelling is never overwritten by a click; it changes only through "Ziel ändern"
                 guard f.entries[i].status != .confirmed else { return f.entries[i].id }
@@ -266,7 +285,7 @@ public actor LexiconStore {
                 return log("entry_confirmed", f.entries[i].id)
             }
             let id = "u-" + UUID().uuidString.prefix(8).lowercased()
-            f.entries.append(CanonEntry(id: id, canonical: canonical, kind: kind, family: nil, spokenForms: [],
+            f.entries.append(CanonEntry(id: id, canonical: canonical, kind: kind, family: family, spokenForms: [],
                                         hearingVariants: [], status: .confirmed, origin: origin, compound: .hyphen,
                                         counters: Counters(), createdAt: date, confirmedAt: date))
             return log("entry_confirmed", id)

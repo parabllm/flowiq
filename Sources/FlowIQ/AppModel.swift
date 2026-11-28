@@ -37,6 +37,8 @@ final class AppModel {
         var dictationFailed: Bool?, micLost: String?, importing = ImportProgress.hidden, importFailed: [String] = []
         var pauses: [SessionKind: String] = [:], device: DeviceNotice?  // what the last look at the recorders found
         var crashNote: String?  // the previous run crashed: one plain line until the menu closed (16.11.)
+        var models: [RecordingLanguage: ModelState] = [:]  // speech models as last read; empty until then (28.11.)
+        var copy: AppAlert?  // this copy runs from the build folder, or a second copy gave way to it (28.11.)
     }
     /// The running parts, set once at launch.
     struct Parts {
@@ -85,7 +87,11 @@ final class AppModel {
                   openRouterUSD: ui.openRouterUSD, activity: (ui.crashNote.map { [$0] } ?? []) + Self.activity(
                       locked: pill.scene.dictation == .dictating && pill.scene.locked,
                       starting: Set(parts.starting.keys), stopping: parts.stopping, afterRun: parts.afterRun,
-                      importing: ui.importing, device: ui.device))
+                      importing: ui.importing, device: ui.device, models: ui.models))
+    }
+    /// After "Im Finder zeigen" (review K3): the second-copy hint goes, a copy from a build folder keeps saying so.
+    nonisolated static func afterReveal(_ copy: AppAlert?, buildCopy: Bool) -> AppAlert? {
+        if case .copy(let running, _) = copy, buildCopy { .copy(running: running, other: nil) } else { nil }
     }
     /// After a crash: what the rescue of `laufend/` found, no warning (the pill says nothing).
     nonisolated static func crashNote(_ name: String, _ rescued: (saved: Int, failed: Int)) -> String {
@@ -95,8 +101,12 @@ final class AppModel {
     /// What runs besides the recordings, one plain line each (never a warning): as long as the pill shows it.
     nonisolated static func activity(locked: Bool, starting: Set<SessionKind>, stopping: Set<SessionKind>,
                                      afterRun: Set<SessionKind>, importing: ImportProgress,
-                                     device: DeviceNotice? = nil) -> [String] {
+                                     device: DeviceNotice? = nil,
+                                     models: [RecordingLanguage: ModelState] = [:]) -> [String] {
         var out = locked ? ["Diktat läuft freihändig · Fn beendet"] : []
+        for l in RecordingLanguage.allCases {
+            if let share = models[l]?.share { out.append("Sprachmodell \(l.word) wird geladen · \(share)") }
+        }
         for kind in [SessionKind.call, .room] {
             if stopping.contains(kind) { out.append("\(kind.rawValue) wird gespeichert …") } else if
                 starting.contains(kind) { out.append("\(kind.rawValue) startet …") }
@@ -146,8 +156,10 @@ final class AppModel {
                 let next: PostEngine = s.effective(m, hasKey: key, openRouterKey: or).post == .off ? .elevenLabs : .off
                 try s.set(m, post: next, hasKey: key, openRouterKey: or)
             }
-        case .installModel(let l):  // the download only on this click (review M4)
-            Task { if await p.recorder?.installModel(l) == true { announce("Sprachmodell geladen") }; await refresh() }
+        case .installModel(let l): Task {  // the download only on this click (review M4); the store tells the share
+            if await p.stack?.models?.install(l) == .installed { announce("Sprachmodell geladen") }
+            await refresh()
+        }
         case .keyField: ui.keyFocus = true; show(.recording)
         case .mic(let uid): chooseMic(uid)
         case .retryPost: Task { await p.recorder?.filing.aftercare.trigger(.click); await refresh() }
@@ -158,6 +170,9 @@ final class AppModel {
         case .enableImport: p.devices?.set(true)
         case .devices: show(.devices)
         case .dismissPause(let kind): ui.pauses[kind] = nil; Task { await refresh(full: false) }
+        case .reveal(let url): NSWorkspace.shared.activateFileViewerSelecting([url])  // the hint goes with the click
+            ui.copy = Self.afterReveal(ui.copy, buildCopy: Runtime.isBuildCopy(Bundle.main.bundleURL))
+            Task { await refresh(full: false) }
         }
     }
     /// The dictation's end as the menu tells it: no text field, or failed; a failure stands until a dictation is
@@ -170,6 +185,18 @@ final class AppModel {
         } else if state == .hidden { return }
         await refresh()
     }
+    /// German always; English once a mode records in it or its model was asked for (a recording, a click).
+    func readModels() async {
+        let english = RecordingMode.allCases.contains { settings[$0].language == .en } || ui.models[.en] != nil
+        _ = await parts.stack?.models?.read(english ? [.de, .en] : [.de])
+        modelsChanged()
+    }
+    /// From the store: a read, or a share of the download. Menu, pill and Einrichten follow.
+    func modelsChanged() {
+        guard let now = parts.stack?.models?.states, now != ui.models else { return }
+        ui.models = now
+        Task { await refresh(full: false) }
+    }
     /// "Erneut erkennen": the kept audio once more, locally. The text goes to the cursor and into the history; where
     /// it cannot be inserted it lies in the clipboard and the history opens. A second failure leaves the line.
     func recognizeAgain() async {
@@ -177,10 +204,12 @@ final class AppModel {
               let failed = await journal.lastFailure(), let url = failed.audio else { return NSSound.beep() }
         parts.retrying = true
         defer { parts.retrying = false }
+        await readModels()  // a model gone since the last look: the menu's line says so, no bare beep (28.11.)
+        if ui.models[.de] ?? .installed != .installed { return await refresh(full: false) }
         do {
             let text = try await FileTranscriber.recognize(url, locale: Locale(identifier: "de-DE"),
                 limit: .seconds(120), log: parts.runtime?.log).text
-            guard !text.isEmpty else { return NSSound.beep() }
+            guard !text.isEmpty, !Phantoms.isOnly(text, german: true) else { return NSSound.beep() }
             let result = await stack.inserter?.insert(text) ?? .failed
             try await journal.append(.recognized(id: failed.id, recognizerText: text, finalText: text,
                                                  interventions: [String]()))
@@ -530,7 +559,17 @@ final class AppModel {
         if ui.notInserted { list.append(.notInserted) }
         if !ui.folderOK { list.append(.folderMissing) }
         if let name = ui.micLost, !ui.running.isEmpty { list.append(.micLost(name)) }
-        if let audio = ui.dictationFailed { list.append(.dictationFailed(audio: audio)) }
+        // A model that is not there (28.11.): one line per language with "Sprachmodell laden", also while nothing
+        // records. A failed dictation says so in the same line; the live file's own line already names its language.
+        if let copy = ui.copy { list.append(copy) }
+        var failed = ui.dictationFailed
+        for l in RecordingLanguage.allCases {  // while it loads, the activity line tells the share instead
+            guard let state = ui.models[l], state != .installed, state.share == nil else { continue }
+            let dictation = l == .de && failed == true
+            if dictation { failed = nil } else if ui.troubles.values.contains(.modelMissing(l)) { continue }
+            list.append(.modelMissing(l, state, dictation: dictation))
+        }
+        if let failed { list.append(.dictationFailed(audio: failed)) }
         if case .failed(let why) = ui.importing {
             list.append(.importFailed(ui.importFailed.count == 1 ? ui.importFailed.first : nil, ui.importFailed.count,
                                       why))
@@ -594,6 +633,14 @@ final class AppModel {
         (alert.messageText, alert.informativeText) = ("Selbsttest", checks.map { ($1 ? "✓ " : "✗ ") + $0 }
             .joined(separator: "\n"))
         alert.runModal()
+    }
+}
+
+nonisolated extension ModelState {
+    /// "42 %" while the model loads, "wartet auf Netz" once the share stood still; nil in every other state.
+    var share: String? {
+        guard case .downloading(let s) = self else { return nil }
+        return s.map { "\(Int(($0 * 100).rounded())) %" } ?? "wartet auf Netz"
     }
 }
 

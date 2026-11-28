@@ -1,18 +1,25 @@
 extension PostTranscript {
-    /// Words in order to contributions by speaker, sorted by start (both after-run services).
-    static func grouped(_ words: [(start: Double, speaker: String, text: String)], source: String) -> PostTranscript {
-        var segments: [PostSegment] = []
-        for w in words {
-            if segments.last?.speaker == w.speaker, let last = segments.popLast() {
-                segments.append(PostSegment(start: last.start, speaker: w.speaker, text: last.text + " " + w.text))
-            } else { segments.append(PostSegment(start: w.start, speaker: w.speaker, text: w.text)) }
+    /// Words of all tracks in time order (22.11., never in arrival order) to contributions: a new one at a change of
+    /// speaker, after `pause` seconds of silence, at the first sentence end past `longest` (twice that at the latest).
+    static let pause = 1.5, longest = 30.0
+    static func grouped(_ words: [OpenRouterBatch.Word], source: String) -> PostTranscript {
+        var out: [PostSegment] = [], end = 0.0
+        for w in words.sorted(by: { $0.start < $1.start }) {
+            let last = out.last, span = w.start - (last?.start ?? 0), open = !".!?".contains(last?.text.last ?? ".")
+            if let last, last.speaker == w.speaker, w.start - end <= pause, span < (open ? 2 : 1) * longest {
+                out[out.count - 1] = PostSegment(start: last.start, speaker: w.speaker, text: last.text + " " + w.text)
+            } else { out.append(PostSegment(start: w.start, speaker: w.speaker, text: w.text)) }
+            end = w.end
         }
-        let sorted = segments.sorted { $0.start < $1.start }
-        return PostTranscript(segments: sorted, speakersDetected: Set(sorted.map(\.speaker)).count, source: source)
+        return PostTranscript(segments: out, speakersDetected: Set(out.map(\.speaker)).count, source: source)
     }
-    /// Microphone track under the speaker name, desktop as `Gegenseite (speaker_n)`, room by label.
-    static func who(_ label: String, mic: Bool, _ job: PostJob, _ speakerName: String) -> String {
-        mic ? speakerName : job.mode == .call ? "Gegenseite (\(label))" : label
+    /// One voice, the speaker's own: a dictation or a call's microphone track. A room file holds many (22.11.).
+    static func own(_ file: URL, _ job: PostJob) -> Bool {
+        job.mode == .dictation || job.mode == .call && file.lastPathComponent.contains("mikrofon")
+    }
+    /// Microphone track under the speaker name, desktop as `Gegenseite (speaker_n)`, room by label, else the track.
+    static func who(_ label: String?, mic: Bool, _ job: PostJob, _ speakerName: String) -> String {
+        mic ? speakerName : job.mode == .call ? "Gegenseite" + (label.map { " (\($0))" } ?? "") : label ?? "Raum"
     }
 }
 
@@ -67,7 +74,7 @@ actor CloudPost: PostProcessor {
 struct OpenRouterBatch: PostProcessor {
     let name = "openrouter/elevenlabs/scribe-v2"
     static let model = "elevenlabs/scribe-v2", piece = 600.0, overlap = 10.0, tries = 2, limit = Duration.seconds(240)
-    static let endpoint = URL(string: "https://openrouter.ai/api/v1/audio/transcriptions")
+    static let endpoint = URL(string: "https://openrouter.ai/api/v1/audio/transcriptions"), termLimit = 100  // no doc
     typealias Word = (start: Double, end: Double, speaker: String, text: String)
     let keys: CloudKeys, speakerName: String, badge: CloudBadge?, permit: @Sendable (RecordingMode) async -> Bool
     let send: @Sendable (URLRequest) async throws -> (Data, Int)  // the wire; tests put an artificial service here
@@ -81,9 +88,9 @@ struct OpenRouterBatch: PostProcessor {
         let id = UUID().uuidString
         badge?.uploadStarted(id: id, mode: job.mode)
         defer { badge?.uploadFinished(id: id) }
-        var words: [(start: Double, speaker: String, text: String)] = [], pieces = 0, failed: [Range<Double>] = []
+        var words: [Word] = [], pieces = 0, failed: [Range<Double>] = []
         for file in job.audio {
-            let mic = file.lastPathComponent.contains("mikrofon") || job.mode == .dictation
+            let mic = PostTranscript.own(file, job)
             let seconds = try await cut(file, 0..<0, "m4a").seconds
             var previous: [Word] = [], labels = 0
             for own in Sections.plan(seconds, every: Self.piece, cut: { $0 }) {
@@ -94,17 +101,15 @@ struct OpenRouterBatch: PostProcessor {
                     continue
                 }
                 let matched = got.labeled ? Self.match(got.words, to: previous, next: &labels) : got.words
-                let track = mic ? speakerName : job.mode == .call ? "Gegenseite" : "Raum"  // a model without speakers
-                words += matched.filter { Sections.owns(own, start: $0.start, end: $0.end) }.map {
-                    let who = got.labeled ? PostTranscript.who($0.speaker, mic: mic, job, speakerName) : track
-                    return ($0.start, who, $0.text)
-                }
+                let who = { (l: String) in PostTranscript.who(got.labeled ? l : nil, mic: mic, job, speakerName) }
+                words += matched.filter { Sections.owns(own, start: $0.start, end: $0.end) }
+                    .map { ($0.start, $0.end, who($0.speaker), $0.text) }
                 previous = matched
             }
         }
         guard failed.count < pieces else { throw PostFailure.piecesFailed }
-        let marks = failed.map { r in (start: r.lowerBound, speaker: "FlowIQ",
-            text: "[Abschnitt \(Self.clock(r.lowerBound)) bis \(Self.clock(r.upperBound)) nicht erkannt]") }
+        let marks: [Word] = failed.map { ($0.lowerBound, $0.lowerBound, "FlowIQ",
+            "[Abschnitt \(Self.clock($0.lowerBound)) bis \(Self.clock($0.upperBound)) nicht erkannt]") }
         return PostTranscript.grouped(words + marks, source: "openrouter/" + model)
     }
     /// One window, two tries; key and quota end the job; no word times: text spans the window; no labels: one voice.
@@ -112,18 +117,17 @@ struct OpenRouterBatch: PostProcessor {
                diarize: Bool) async throws -> (words: [Word], labeled: Bool)? {
         let format = catalog.first { $0.id == model }?.format ?? "m4a"  // MAI-Transcribe-2 takes FLAC only
         let audio = try await cut(file, window, format).data
+        let room: [String: Any] = diarize && job.mode == .room ? ["num_speakers": 8] : [:]  // refused without diarize
         var body: [String: Any] = ["model": model,
                                    "input_audio": ["data": audio.base64EncodedString(), "format": format],
                                    "language": String(job.language.prefix(2)), "response_format": "verbose_json",
                                    "timestamp_granularities": ["word"], "diarize": diarize,  // top level (doc)
                                    "provider": ["data_collection": "deny", "allow_fallbacks": false,
-                                                "options": ["elevenlabs": job.mode == .room ? ["num_speakers": 8]
-                                                    : [:]]]]
-        if !job.terms.isEmpty { body["keyterms"] = job.terms }
+                                                "options": ["elevenlabs": room]]]
+        if !job.terms.isEmpty { body["keyterms"] = Array(job.terms.prefix(Self.termLimit)) }
         var request = URLRequest(url: endpoint)
         (request.httpMethod, request.timeoutInterval) = ("POST", 240)
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.allHTTPHeaderFields = ["Authorization": "Bearer \(key)", "Content-Type": "application/json"]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         var offline = false  // every try without network: the job waits for it, nothing was sent
         for _ in 0..<Self.tries {
@@ -134,11 +138,9 @@ struct OpenRouterBatch: PostProcessor {
             }
             offline = false
             guard let (data, status) = answer else { continue }
-            if [401, 402, 403].contains(status) { throw status == 401 ? PostFailure.keyMissing : .quotaExhausted }
-            if [400, 422].contains(status) { throw Self.failure(status, data) }  // a second try cannot help
-            guard status == 200, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
+            if [400, 401, 402, 403, 422].contains(status) { throw Self.failure(status, data) }  // no second try helps
+            let json = status == 200 ? try JSONSerialization.jsonObject(with: data) as? [String: Any] : nil
+            guard let json, json["error"] == nil else { continue }  // an error inside a 200 is no empty result
             let usd = (json["usage"] as? [String: Any])?["cost"] as? Double
                 ?? (catalog.first { $0.id == model }?.usdPerHour ?? 0) * (window.upperBound - window.lowerBound) / 3600
             await costs?.recordCost("openrouter", usd: usd)
@@ -178,10 +180,12 @@ struct OpenRouterBatch: PostProcessor {
     static func clock(_ s: Double) -> String {
         String(format: "%02d:%02d:%02d", Int(s) / 3600, Int(s) / 60 % 60, Int(s) % 60)
     }
-    /// 401 key, 402 and 429 quota; 400 and 422 mean the request is wrong and carry the answer's own reason.
+    /// 400 and 422: the request is wrong, with the answer's own reason. 402, 403 and 429 quota; 401 the key, or
+    /// quota when the answer says so (ElevenLabs: 401 `quota_exceeded`, 22.11.). None of these is billed.
     static func failure(_ status: Int, _ body: Data) -> PostFailure {
-        [400, 422].contains(status) ? .rejected(String("\(status) \(JSON.errorText(body))".prefix(200)))
-            : status == 401 ? .keyMissing : [402, 429].contains(status) ? .quotaExhausted : .server(status: status)
+        let quota = status != 401 || ["uota", "redit"].contains { body.range(of: Data($0.utf8)) != nil }  // any case
+        return [400, 422].contains(status) ? .rejected(String("\(status) \(JSON.errorText(body))".prefix(200)))
+            : [401, 402, 403, 429].contains(status) ? quota ? .quotaExhausted : .keyMissing : .server(status: status)
     }
     /// The real wire (only `CloudGate` builds this type).
     static let post: @Sendable (URLRequest) async throws -> (Data, Int) = { request in

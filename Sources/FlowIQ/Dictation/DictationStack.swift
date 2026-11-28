@@ -2,7 +2,7 @@
 nonisolated struct StageProcessor: TextProcessing {
     let lexicon: LexiconStore, oracle: SystemWordOracle
     func process(_ recognition: Recognition) async -> ProcessedText {
-        let stage = await lexicon.stage()
+        let asked = ContinuousClock.now, stage = await lexicon.current(), wait = ContinuousClock.now - asked
         let answers = await oracle.answer(stage.oracleQueries(for: recognition), since: .now)
         let result = stage.process(recognition, answers: answers)
         return ProcessedText(text: result.text, interventions: result.interventions.map(\.tRule), trace: [
@@ -10,6 +10,7 @@ nonisolated struct StageProcessor: TextProcessing {
                 result.interventions), "near_misses": .number(Double(result.nearMisses.count)),
             "near_miss_detail": .encoding(result.nearMisses), "oracle_answers": .number(Double(answers.known.count)),
             "protected": .list(result.protectedForms.map(JSONValue.string)),  // L5: probation and candidates
+            "stage_wait_ms": .number(wait.inSeconds * 1_000),  // 24.11.: the dictation never waits for the lexicon
         ], detail: result.interventions)
     }
 }
@@ -19,6 +20,7 @@ nonisolated struct DictationStack: Sendable {
     let input: InputService, coordinator: FlowCoordinator, conductor: AudioConductor, correction: CorrectionSession
     let lexicon: LexiconStore, ledger: CorrectionLedger, busy: BusyState
     var journal: DictationJournal?, inserter: Inserter?  // the history window reads and inserts again
+    var models: ModelStore?  // speech models: Einrichten, menu and the dictation's check (28.11.)
     @concurrent
     static func start(profile: Profile, keys: Profile, log: EventLog, pill: any PillSink, oracle: SystemWordOracle,
                       window: any CorrectionWindowPresenting, keepText: @escaping @Sendable () -> Bool = { true },
@@ -36,6 +38,7 @@ nonisolated struct DictationStack: Sendable {
                                    fs: fs, log: log)
         let ledger = CorrectionLedger(lexicon: lexicon, fs: fs, log: log), busy = BusyState(paths: paths, fs: fs)
         await history.preload(journal)
+        _ = await lexicon.stage()  // loaded and built before the first dictation asks
         let probation: @Sendable () async -> Void = {  // probation and new names over the journal (A.7, N.3, R-030)
             do {
                 try await lexicon.runProbation(over: journal.views())
@@ -48,8 +51,10 @@ nonisolated struct DictationStack: Sendable {
             protection: FrozenWordSet(german: [], english: []), window: window, activator: field, clock: clock,
             log: log, oracle: { await oracle.answer($0, since: .now) }, pasteboard: pasteboard, onLearned: probation,
             keySinceInsert: { input.keySinceInsert })
-        let coordinator = FlowCoordinator(paths: paths, fs: fs, conductor: conductor, recognizer: AppleDictation(),
-            text: StageProcessor(lexicon: lexicon, oracle: oracle), inserter: inserter, journal: journal,
+        let m = FlowIQTheme.Motion.self, text = StageProcessor(lexicon: lexicon, oracle: oracle)
+        let models = ModelStore(log: log, every: .seconds(m.modelTick), stall: .seconds(m.modelStall))
+        let coordinator = FlowCoordinator(paths: paths, fs: fs, conductor: conductor, recognizer: AppleDictation(
+            models: models), text: text, inserter: inserter, journal: journal,
             busy: busy, input: input, pill: pill, log: log, clock: clock, history: history)
         await coordinator.keep(on: keepText, pasteboard: pasteboard)
         Task.detached(priority: .background) { await idle(journal, probation) }
@@ -61,11 +66,12 @@ nonisolated struct DictationStack: Sendable {
         }
         conductor.followSystemDevices()  // standard input and device list from CoreAudio (AirPods test 16.11.)
         let reserved = await FileTranscriber.reserve(Locale(identifier: "de-DE"))
-        let installed = await SpeechModels.installed(.de)  // what counts for dictation; ok:false alone says little
+        let installed = await models.read([.de])[.de] == .installed  // also logged as model_state
         log.record(LogEvent("speech_reserved", ["ok": .bool(reserved == true), "timeout": .bool(reserved == nil),
                                                 "installed": .bool(installed)]))
         return DictationStack(input: input, coordinator: coordinator, conductor: conductor, correction: correction,
-                              lexicon: lexicon, ledger: ledger, busy: busy, journal: journal, inserter: inserter)
+                              lexicon: lexicon, ledger: ledger, busy: busy, journal: journal, inserter: inserter,
+                              models: models)
     }
     /// The idle loop (A.7, L2): probation at the start, after a quiet minute with new lines, at least every 6 h.
     static func idle(_ journal: DictationJournal, _ run: @Sendable () async -> Void) async {

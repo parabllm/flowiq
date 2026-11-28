@@ -1,6 +1,10 @@
 > Fassung 1 (13.11.2026). Machbarkeitsprüfung in der Gegenprüfung mit sechs Änderungen (L-1 bis L-6): siehe docs/ARCHITEKTUR.md, Abschnitt A.7 und Kopf. Schwellen sind vorläufig, bis sie am Goldsatz-Teil "einstellen" mit neu erkanntem Rohtext eingestellt sind.
 >
 > Änderung 13.11.2026 (Entscheid der Projektsteuerung, umgesetzt in P2b): Die Mengenbremse (1.6) rechnet den R3-Anteil gegen max(Teile, 20) statt gegen die Teilezahl, damit ein Diktat, das nur aus einem Namen besteht, korrigiert werden darf; die Grenze von 6 R3-Kandidaten bleibt. Vorher-Nachher-Lauf auf dem Teil "einstellen" in `ENTSTEHUNG.md` unter "Stand P2b".
+>
+> Änderung 22.11.2026: Schattenmodus für Hörvarianten in Bewährung (Abschnitt 4.6). Eine angeklickte Wort-auf-Wort-Variante wird nicht mehr durch bloßes Vorkommen aktiv, sondern erst nach Bestätigung durch die genauere Fassung und einen weiteren Klick. Dazu das Werkzeug `flowiq-tool lexikon-import`.
+>
+> Änderung 24.11.2026: Der Bewährungslauf rechnet nur über neue Diktate und außerhalb des Lexikon-Actors, das Diktat wartet nicht mehr darauf (Abschnitt 4.7).
 
 # Lexikon-Konzept: Textstufe von FlowIQ
 
@@ -356,6 +360,30 @@ Das Wörterbuch wird nicht übernommen. Die Regeln laufen einmal durch ein mecha
 
 In 47 der 226 Fälle schreibt die Vorgänger-App das Ziel anders als der Kanon. Das Ziel wird immer durch den Kanon ersetzt, nie umgekehrt.
 
+### 4.6 Schattenmodus (22.11.2026)
+
+Eine Hörvariante in `probation` greift nie in den Text ein. Bisher zählte die Bewährung bei angeklickten richtigen Wörtern nur, wie oft die gehörte Form vorkommt, nicht ob der Eingriff gestimmt hätte. Jetzt urteilt jede genauere Fassung (Nachlauf) darüber [T `ShadowModeTests`]:
+
+| Fall | Folge |
+|---|---|
+| Der lokale Text enthält die gehörte Form (mit Nachbarwort, falls eines verlangt ist), die genauere Fassung schreibt an der ausgerichteten Stelle den Eintrag | eine Bestätigung, je Nachlauf höchstens einmal gezählt |
+| Die genauere Fassung schreibt dort selbst die gehörte Form | Gegenbeleg: die Variante wird sofort `suspended` und steht unter "Zum Prüfen" (Grund `schatten`) |
+| Die genauere Fassung schreibt etwas anderes, oder der ersetzte Block ist länger als 6 Wörter | kein Urteil |
+
+Ab 3 Bestätigungen an mindestens 2 Tagen ohne Gegenbeleg erscheint die Variante in der Liste "Wörter" als Vorschlag ("im Nachlauf bestätigt"). Aktiv wird sie nur durch den Klick des Besitzers, nie von selbst. "Ablehnen" und "Normales Wort" legen sie still. Der Bewährungslauf über das Journal befördert eine angeklickte Wort-auf-Wort-Variante (`replacesProtectedWord: true`) nicht mehr; für alle anderen Varianten gilt 4.3 unverändert. Erfundenes Beispiel: "Kalter" für das Werkzeug "Kalder" bleibt so lange ohne Wirkung, bis drei Nachläufe an der Stelle "Kalder" geschrieben haben und der Besitzer zustimmt.
+
+`flowiq-tool lexikon-import --lexikon <…/lexikon/lexikon.json> --datei <json> [--trocken]` trägt vom Besitzer freigegebene Einträge und Hörvarianten wie Klicks ein (Format: `entries` mit `canonical` und `kind`, `variants` mit `canonical`, `heard`, `context`, `status`). Es arbeitet auf einer Kopie, ersetzt die Datei erst am Ende in einem Schritt, legt die alte Fassung als `lexikon.vor-import-<Zeit>.json` daneben und verweigert den Lauf, solange FlowIQ läuft (außer mit `--trocken`). Ein geschütztes Wort als gehörte Form bekommt `replacesProtectedWord: true` nur mit Nachbarwort oder in Bewährung; die Ausgabe nennt jede Variante, die der Bewährungslauf danach stilllegen würde. Dieselbe gehörte Form darf einmal mit und einmal ohne Nachbarwort stehen (die zweite dann als Schattenregel).
+
+### 4.7 Bewährungslauf ohne Warten (24.11.2026)
+
+Gemessen am 23.11.: einzelne Diktate warteten 2 bis 4,4 s auf die Textstufe, weil der Bewährungslauf im selben Actor wie das Lexikon über die ganze Historie rechnete (1.098 Diktate, 81 Varianten: 12 s im Debug-Bau). Seitdem gilt:
+
+- Das Diktat liest die zuletzt gebaute Textstufe ohne Actor-Sprung (`LexiconStore.current`). Jede Änderung baut die Stufe beim Speichern neu und stellt sie dann bereit; ein Diktat während des Umbaus bekommt die vorige.
+- Der Lauf rechnet außerhalb des Actors und trägt die Urteile in einem kurzen Schritt ein. Hat sich das Lexikon inzwischen geändert, wird nichts eingetragen und neu gerechnet (höchstens dreimal, sonst `probation_skipped`).
+- Je Variante bleibt der Beleg im Speicher (Treffer, Diktate, Tage, erster geschützter Treffer, erste Ablehnung, angebotenes Ziel). Ein Lauf liest nur Diktate, die er noch nicht kennt. Eine neue Variante, ein geänderter Kontext oder ein umbenanntes Ziel wird einmal über alles gezählt; ändert sich die Historie selbst (späte Ablehnung eines alten Diktats, gelöschter Verlauf), beginnt der Speicher neu. Nach einem Neustart der App zählt der erste Lauf einmal alles.
+- Die Urteile sind dieselben wie beim vollen Lauf: die alte Rechnung steht wortgleich in `Tests/FlowIQStoreTests/ProbationEquivalenceTests.swift` und wird gegen die neue geprüft.
+- Messwerte im Protokoll: `stage_wait_ms` je Diktat in `dictation_counts` (und im Journal), `probation_run` mit `ms`, `new` (gelesene Diktate) und `dictations` je Lauf.
+
 ---
 
 ## 5. Spur je Diktat
@@ -388,7 +416,7 @@ Warum "vor jeder Stufe": Die Vorgänger-App speichert als Rohtext die Ausgabe se
 |---|---|
 | Inhalt | nur `canonical` von Einträgen mit Status `confirmed` |
 | Nicht dabei | Hörvarianten, erzeugte Zusammensetzungen, Vorschläge, Vertraute Wortformen, Bildschirm-Vokabular |
-| Menge | höchstens 100 (R-033). Reihenfolge: Familienmitglieder zuerst, dann nach Verwendung in den letzten 30 Tagen |
+| Menge | Aufnahmen höchstens 300, Diktate und OpenRouter höchstens 100 (R-033, owner 22.11.). Reihenfolge: Familienmitglieder zuerst, dann nach Verwendung in den letzten 30 Tagen |
 | Spur | die gesendete Liste steht mit Versionsnummer am Nachlauf-Auftrag |
 | Rückweg | keiner. ElevenLabs-Text ändert nichts am Lexikon (I4). Er dient als zweite Fassung beim Messen, nach Kanon-Normalisierung beider Seiten |
 

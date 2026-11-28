@@ -5,9 +5,20 @@ import Speech
 public struct AppleDictation: DictationRecognizer {
     public let locale: Locale
     public var log: EventLog?  // gets an error event for every file section that stays without text
-    public init(locale: Locale = Locale(identifier: "de-DE")) { self.locale = locale }
+    let models: ModelStore?  // only its cache is asked: the key press never waits for Apple (28.11.)
+    var prepare: @Sendable (Locale) async throws -> any DictationAnalyzer = { try await AppleAnalyzer.prepare($0) }
+    public init(locale: Locale = Locale(identifier: "de-DE"), models: ModelStore? = nil) {
+        (self.locale, self.models) = (locale, models)
+    }
+    /// The cache never blocks a dictation (review W3: a stale "missing" ended every dictation at once). `prepare`
+    /// is always tried; the cache only names its failure as `model_missing`, which spares the file run. Whenever
+    /// cache and outcome disagree or `prepare` failed, the state is read again in the background.
     public func dictate(_ chunks: AsyncStream<AudioChunk>) async -> DictationRun {
-        await DictationEnding.run(chunks) { [locale] in try await AppleAnalyzer.prepare(locale) }
+        let run = await DictationEnding.run(chunks) { [locale, prepare] in try await prepare(locale) }
+        guard let models, let l = RecordingLanguage(rawValue: locale.identifier) else { return run }
+        let missing = models.missing(l), failed = run.failure == "prepare"
+        if missing || failed { Task { await models.read([l]) } }
+        return missing && failed ? DictationRun(recognition: nil, failure: "model_missing") : run
     }
     public func recognizeFile(_ url: URL) async -> DictationRun {
         do {

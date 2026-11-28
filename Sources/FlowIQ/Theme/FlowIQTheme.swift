@@ -137,6 +137,7 @@ nonisolated enum FlowIQTheme {
         static let restartWait: Double = 5, restartPoll: Double = 0.1  // "Neu starten" waits for the old instance
         static let restartGrace: Double = 1  // after the hard end: this long until the new one goes on anyway
         static let iconCheck: Double = 2  // after launch: is the menu bar icon on a screen?
+        static let modelTick: Double = 0.25, modelStall: Double = 30  // download share; then "wartet auf Netz"
         static let pressedScale: CGFloat = 0.97, tick: Double = 1, idleTick: Double = 10
         static let easeSoft = (x1: 0.4, y1: 0.0, x2: 0.2, y2: 1.0)
     }

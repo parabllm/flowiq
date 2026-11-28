@@ -12,13 +12,14 @@ public struct StoreLocations: Sendable {
 
 /// Terms for the services, only from confirmed entries (A.9, R-033, R-104), independent of the entries' order:
 /// family members first, then by use in the last 30 days, then by name (LEXIKON-KONZEPT 6). ElevenLabs takes
-/// 50 of at most 20 characters live and at most 50 characters per term in the after-run (its documentation).
+/// 50 of at most 20 characters live, 1000 of under 50 characters and at most 5 words in the after-run (its doc).
 public enum CloudTerms {
+    public static let long = 300, short = 100  // recordings 300 (owner 22.11., R-033); a dictation over 100 bills 20 s
     public static func live(from entries: [CanonEntry], now: Date = Date()) -> [String] {
         pick(entries, count: 50, length: 20, now: now)
     }
-    public static func post(from entries: [CanonEntry], now: Date = Date()) -> [String] {
-        pick(entries, count: 100, length: 50, now: now)
+    public static func post(from entries: [CanonEntry], limit: Int = short, now: Date = Date()) -> [String] {
+        pick(entries, count: limit, length: 49, now: now)
     }
     static func pick(_ entries: [CanonEntry], count: Int, length: Int, now: Date) -> [String] {
         let since = now.addingTimeInterval(-30 * 86_400)
@@ -26,7 +27,8 @@ public enum CloudTerms {
             ([e.counters] + e.hearingVariants.map(\.counters)).filter { $0.lastAppliedAt.map { $0 >= since } ?? false }
                 .reduce(0) { $0 + max(1, $1.benefit) }
         }
-        let ranked = entries.filter { $0.status == .confirmed && $0.canonical.count <= length }
+        let fits = { (t: String) in t.count <= length && t.split(separator: " ").count <= 5 }
+        let ranked = entries.filter { $0.status == .confirmed && fits($0.canonical) }
             .map { (family: $0.family == nil ? 1 : 0, uses: -uses($0), name: $0.canonical) }
             .sorted { ($0.family, $0.uses, $0.name) < ($1.family, $1.uses, $1.name) }
         var seen = Set<String>()
