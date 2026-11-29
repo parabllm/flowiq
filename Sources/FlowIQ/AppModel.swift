@@ -551,10 +551,10 @@ final class AppModel {
         where !list.contains(.trouble(t)) { list.append(.trouble(t)) }
         if silent { list.append(.micSilent) }
         if ui.running.contains(where: { $0.fallback == .networkError }) { list.append(.networkDown) }
-        if ui.running.contains(where: { $0.fallback == .limit }) { list.append(.limitReached(limit)) }
-        if let why = ui.rejection { list.append(.postRejected(why)) } else if case .paused = ui.post {
-            list.append(.keyRejected)
-        }
+        let atLimit = limit > 0 && ui.cloudSeconds >= Double(limit) * 60  // a held after-run is no key problem
+        if ui.running.contains(where: { $0.fallback == .limit }) || atLimit { list.append(.limitReached(limit)) }
+        if let why = ui.rejection { list.append(.postRejected(why)) }
+        else if case .paused = ui.post, !atLimit { list.append(.keyRejected) }
         if case .waiting(let n) = ui.post { list.append(.postWaiting(n)) }
         if ui.notInserted { list.append(.notInserted) }
         if !ui.folderOK { list.append(.folderMissing) }

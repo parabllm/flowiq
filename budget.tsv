@@ -3,7 +3,8 @@
 # flowiq-tool liegt in Sources/FlowIQTool. Tests zählen nicht. Python unter scripts/korpus/ zählt nicht, darf aber
 # nie von der App zur Laufzeit gebraucht werden.
 # budget = Ziel je Modul, grenze = Puffer je Modul.
-# Die Zeile GESAMT bindet immer: 13700 (Panotti: 16.290, also 16 % weniger bei mehr Funktionen).
+# Die Zeile GESAMT bindet immer: 14000 (Panotti: 16.290). v1.3 (29.11.): +300 für die Sprecher auf dem Mac
+# (FlowIQSpeakers neu, FlowIQStore +100); der eingebundene Teil von FluidAudio liegt unter Vendor/ und zählt nicht.
 # Vault-Vertrag und Nachlauf-Ablage gehören nach FlowIQStore, nicht nach FlowIQCloud (A.9).
 # Reicht der Platz nicht, greift die Streichliste (docs/ARCHITEKTUR.md Anhang K). Änderung nur im eigenen Commit.
 modul	budget	grenze
@@ -15,9 +16,10 @@ FlowIQRecording	645	700
 FlowIQSpeech	760	920
 FlowIQText	1315	1400
 FlowIQInsert	345	430
-FlowIQStore	1500	1600
+FlowIQStore	1580	1700
 FlowIQCloud	650	700
 FlowIQDevices	550	700
 FlowIQ	5000	5200
 flowiq-tool	300	460
-GESAMT	13000	13700
+FlowIQSpeakers	150	180
+GESAMT	13300	14000

@@ -5,6 +5,7 @@
 @_exported import FlowIQDevices
 @_exported import FlowIQInput
 @_exported import FlowIQInsert
+@_exported import FlowIQSpeakers
 @_exported import FlowIQSpeech
 @_exported import FlowIQStore
 @_exported import Observation
@@ -263,6 +264,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                badge: badge, live: live, post: service, profile: profile, log: log, policy: policy,
                                order: order)
         let post = service
+        // Speakers on the Mac after the stop (v1.3), the models in the bundle; without them nothing changes.
+        let speakers = Bundle.main.resourceURL.map { $0.appending(path: "Sprecher") }
+            .flatMap { LocalSpeakers.available(in: $0) ? LocalSpeakers(folder: $0) : nil }
+        if speakers == nil { log.record(LogEvent("sprecher_lokal_missing")) }
+        let separate = speakers.map { Self.separate($0, log: log) }
         // The storage place with its writer, vault side and after-run; built again when the place changes.
         let filing: @MainActor @Sendable (StoreLocations) -> Filing = { [weak model] place in
             let fs = SafeFS(paths: paths, vault: [place.transcripts, place.archiveAudio]), settings = model?.settings
@@ -275,7 +281,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return Filing(fs: fs, store: store, aftercare: Aftercare(
                 store: store, queue: PostQueue(folder: paths.support.appending(path: "nachlauf"), fs: fs, log: log),
                 processor: post ?? NoPost(), postEnabled: enabled, usage: cloud.usage, ledger: stack.ledger,
-                confirmedTerms: { CloudTerms.post(from: await lexicon.entries(), limit: CloudTerms.long) }))
+                confirmedTerms: { CloudTerms.post(from: await lexicon.entries(), limit: CloudTerms.long) },
+                speakers: separate))
         }
         let recorder = Recorder(paths: paths, conductor: stack.conductor, log: log,
                                 filing: filing(model.settings.locations(paths)), cloud: cloud, busy: stack.busy,
@@ -340,4 +347,22 @@ nonisolated struct DictationLink: DictationObserver {
 nonisolated struct NoPost: PostProcessor {
     let name = "aus"
     func process(_ job: PostJob) async throws -> PostTranscript { throw PostFailure.keyMissing }
+}
+
+extension AppDelegate {
+    /// The separation as the after-run takes it: turns of FlowIQSpeakers as the store's, a failure only logged.
+    nonisolated static func separate(_ local: LocalSpeakers, log: EventLog) -> Aftercare.Speakers {
+        { audio in
+            do {
+                return try await local.turns(of: audio).map {
+                    SpeakerTurn(speaker: $0.speaker, start: $0.start, end: $0.end)
+                }
+            } catch LocalSpeakersError.tooLong {
+                log.record(LogEvent("sprecher_lokal_skipped", ["reason": "zu_lang"]))
+            } catch {
+                log.record(LogEvent("sprecher_lokal_skipped", ["reason": "fehler"]))
+            }
+            return []
+        }
+    }
 }

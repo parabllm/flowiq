@@ -32,6 +32,7 @@ extension Aftercare {
         doc.others = ["geraet", "quelle_stift_original", "sha256", "sha256_geraet", "aktive_sprechzeit",
                       "wort_konfidenz_mittel", "qualitaet_status", "neufassung_von"]
         try store.fs.claimNew(url, with: doc.data)
+        separate(url, audio: audio, mode: .device)
         guard post else { return url }
         await queue.put(QueuedJob(id: UUID().uuidString, file: url.path, audio: [audio.path], mode: .device,
                                   language: String(language.rawValue.prefix(2)), seconds: seconds, due: now()))

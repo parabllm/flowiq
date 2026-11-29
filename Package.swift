@@ -1,5 +1,7 @@
 // swift-tools-version: 6.2
-// FlowIQ package layout: docs/ARCHITEKTUR.md, appendix E.1. No unsafe compiler flags, no third-party packages.
+// FlowIQ package layout: docs/ARCHITEKTUR.md, appendix E.1. No unsafe compiler flags here (the vendored package only
+// silences its own warnings), no packages from the net:
+// the one foreign piece is FluidAudio's offline diarizer, vendored without network code in Vendor/FluidAudio (v1.3).
 import PackageDescription
 
 let strict: [SwiftSetting] = [
@@ -22,6 +24,7 @@ let log: Target.Dependency = "FlowIQLog"
 let package = Package(
     name: "FlowIQ",
     platforms: [.macOS("26.0")],
+    dependencies: [.package(path: "Vendor/FluidAudio")],
     targets: [
         library("FlowIQCore"),
         library("FlowIQLog", [core]),
@@ -34,10 +37,12 @@ let package = Package(
         library("FlowIQStore", [core, log, "FlowIQText", "FlowIQRecording"]),  // size check before the archive (A.5)
         library("FlowIQCloud", [core, log]),
         library("FlowIQDevices", [core, log]),
+        library("FlowIQSpeakers", [.product(name: "FluidAudio", package: "FluidAudio")]),  // speakers (v1.3)
         .executableTarget(
             name: "FlowIQ",
             dependencies: [core, log, "FlowIQInput", "FlowIQAudio", "FlowIQRecording", "FlowIQSpeech",
-                           "FlowIQText", "FlowIQInsert", "FlowIQStore", "FlowIQCloud", "FlowIQDevices"],
+                           "FlowIQText", "FlowIQInsert", "FlowIQStore", "FlowIQCloud", "FlowIQDevices",
+                           "FlowIQSpeakers"],
             swiftSettings: strict + [.defaultIsolation(MainActor.self)]),
         .executableTarget(
             name: "flowiq-tool",
@@ -58,6 +63,7 @@ let package = Package(
         tests("FlowIQCloudTests", [core, log, "FlowIQCloud"]),
         tests("FlowIQDevicesTests", [core, log, "FlowIQDevices"]),
         tests("FlowIQInsertTests", [core, log, "FlowIQInsert"]),
+        tests("FlowIQSpeakersTests", ["FlowIQSpeakers"]),
         tests("FlowIQToolTests", ["flowiq-tool"]),
         tests("FlowIQSpeechTests", ["FlowIQSpeech", "FlowIQAudio", "FlowIQText"]),
         // P2 acceptance tests, bound by path (written before the code, expected values unchangeable).

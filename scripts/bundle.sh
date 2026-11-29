@@ -65,6 +65,14 @@ cp Resources/Fonts/DMSans-Regular.ttf Resources/Fonts/DMSans-Medium.ttf Resource
 # Logo B "Stimme" (R-003): menu bar templates as they are, the app icon in 10 sizes from the SVG via sips and iconutil.
 # Menu bar templates and the curated OpenRouter models (OpenRouterModels.load reads them from the bundle).
 cp Resources/MenuBar/*.svg Resources/Cloud/openrouter-modelle.json "$app/Contents/Resources/"
+# Speaker model for the separation on the Mac (v1.3): fetched once and checked, then read-only in the bundle.
+# Without it (offline, failed check) the app runs as before, only the local speakers are missing.
+speaker_model="${FLOWIQ_SPRECHERMODELL:-$HOME/Library/Caches/FlowIQ-Bau/sprecher}"
+if scripts/sprechermodell.sh "$speaker_model"; then
+  cp -R "$speaker_model" "$app/Contents/Resources/Sprecher"
+else
+  echo "Hinweis: ohne Sprechermodell gebaut, Sprecher trennt dann nur die Cloud-Fassung."
+fi
 iconset="$out/FlowIQ.iconset"
 rm -rf "$iconset" && mkdir -p "$iconset"
 for size in 16 32 128 256 512; do

@@ -1,11 +1,14 @@
 # FlowIQ
 
-Diktat, Call- und Raumaufnahme mit Live-Mitschrift für macOS. Eine kleine App in der Menüleiste, ohne Konto und ohne
-Fremdbibliotheken; die Erkennung läuft auf dem Mac.
+Diktat, Call- und Raumaufnahme mit Live-Mitschrift für macOS. Eine kleine App in der Menüleiste, ohne Konto; die
+Erkennung und die Sprechertrennung laufen auf dem Mac. Einziges fremdes Stück ist der Offline-Teil von FluidAudio
+für die Sprecher, eingebunden ohne Netz-Code (`Vendor/FluidAudio`).
 
 - **Diktat:** Fn halten, sprechen, loslassen: der Text steht im gerade aktiven Textfeld.
 - **Call und Raum:** Aufnahme per Kurzbefehl, die Mitschrift wächst live als Markdown-Datei mit.
 - **Geräte-Import:** Aufnahmen von einem angesteckten Diktiergerät werden kopiert, geprüft und transkribiert.
+- **Sprecher:** nach dem Stopp trennt FlowIQ die Gegenseite eines Calls und Gerätedateien in „Sprecher 1, 2, …“,
+  auf dem Mac, ohne Cloud.
 - **Lernendes Wörterbuch:** Eigennamen einmal bestätigen oder korrigieren, danach schreibt FlowIQ sie richtig.
 
 ## Voraussetzungen
@@ -32,7 +35,9 @@ offene Lizenz: `sudo xcodebuild -license accept`. `scripts/bundle.sh` prüft die
 ## Bauen und installieren
 
 1. Klonen und in den Ordner wechseln: `git clone https://github.com/parabllm/flowiq && cd flowiq`
-2. Bauen: `scripts/bundle.sh prod` erzeugt `build/FlowIQ.app`. Der erste Bau dauert einige Minuten.
+2. Bauen: `scripts/bundle.sh prod` erzeugt `build/FlowIQ.app`. Der erste Bau dauert einige Minuten und lädt einmal
+   das Sprechermodell (21 MB, von Hugging Face, jede Datei per SHA-256 geprüft, `scripts/sprechermodell.sh`).
+   Ohne Netz baut er trotzdem, nur ohne Sprecher auf dem Mac.
 3. Installieren: `scripts/install.sh prod` kopiert die App nach `~/Applications/FlowIQ.app`.
 4. Starten: nur die installierte Kopie, per Doppelklick im Finder oder `open ~/Applications/FlowIQ.app`.
 
@@ -138,6 +143,8 @@ Ohne Schlüssel verlässt nichts den Mac: Aufnahme, Erkennung, Wörterbuch und A
 eingetragenem Schlüssel und eingeschalteter genauerer Fassung oder Live-Erkennung über ElevenLabs geht der Ton der
 betreffenden Aufnahme an den gewählten Dienst. Der gesamte Netz-Code liegt im Modul `FlowIQCloud`; `check.sh`
 lehnt Netzaufrufe an jeder anderen Stelle ab.
+Was je Modus wann an welchen Dienst geht, welche Namen als Hilfe mitgehen und wie die Monatsgrenze zählt:
+`docs/DATENWEGE.md`.
 
 ## Entwickeln
 
@@ -165,6 +172,7 @@ Swift 6 Sprachmodus, Warnungen sind Fehler. `check.sh` ist rot bei jedem Treffer
 | `FlowIQStore` | Ablage: Mitschriften, Diktat-Journal, Wörterbuch-Datei, Nachlauf-Warteschlange |
 | `FlowIQCloud` | einziges Netzmodul: ElevenLabs, OpenRouter, Schlüsselbund, Verbrauch |
 | `FlowIQDevices` | Import von Diktiergeräten |
+| `FlowIQSpeakers` | Sprecher auf dem Mac nach dem Stopp, über den eingebundenen Teil von FluidAudio |
 | `FlowIQ` | die App: Menü, Pille, Fenster, Einrichten, `Theme/` mit allen Farben und Maßen |
 | `flowiq-tool` | Kommandozeilen-Werkzeug für Auswertungen |
 
@@ -184,3 +192,15 @@ Namen, die nie ins Repo dürfen, zeilenweise in `local/datenschutz-muster.txt`. 
 
 Weitergeben ohne Historie: `scripts/weitergabe.sh [zielordner]` legt einen sauberen Abzug des letzten Commits mit
 einem einzigen neutralen Commit an und prüft ihn auf private Daten.
+
+## Fremde Teile und Lizenzen
+
+- **FluidAudio 0.18.3** (Fluid Inference, Apache-2.0), nur der Offline-Teil der Sprechertrennung, mit fastcluster
+  (BSD-2) und VBx (Apache-2.0): `Vendor/FluidAudio`, Lizenzen dort unter `Sources/FluidAudio/`. Übernommen in der
+  Fassung von Talkie (Jann Allenberger und Lars Blum, MIT, `Vendor/FluidAudio/TALKIE-LICENSE`), die den Download-
+  und Netz-Code entfernt hat; Herkunft und Änderungen in `Vendor/FluidAudio/Sources/FluidAudio/VENDORED.md`.
+- **Sprechermodell** pyannote speaker-diarization community-1, CoreML-Fassung von Fluid Inference (CC-BY-4.0):
+  nicht im Repo, `scripts/sprechermodell.sh` lädt es beim Bauen; Lizenz und Hinweis liegen mit im Modellordner.
+  Namensnennung: pyannote (Hervé Bredin u. a.), WeSpeaker, BUT Speech@FIT (VBx), umgewandelt nach CoreML von Fluid
+  Inference, Lizenz https://creativecommons.org/licenses/by/4.0/.
+- **DM Sans** (SIL Open Font License 1.1): `Resources/Fonts/`.

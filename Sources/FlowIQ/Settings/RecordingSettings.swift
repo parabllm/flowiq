@@ -35,11 +35,11 @@ struct RecordingPane: View {
                 HStack(spacing: t.Spacing.s12) {  // the column heads stand exactly over their controls
                     Spacer().frame(width: t.Main.label, height: t.Size.hairline)
                     Text("Live-Mitschrift").frame(width: t.Main.live, alignment: .leading)
-                    Text("Genauere Fassung danach").fixedSize()  // one line, it stands over the switches
+                    Text("Cloud-Fassung danach").fixedSize()  // one line, it stands over the switches
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)  // no spacer: its gap made this card wider
                 .textStyle(t.Font.micro, t.Color.textMuted).padding(.top, t.Spacing.s4)
-                SettingRow(title: "Diktat", sub: "was du mit Fn sprichst") {
+                SettingRow(title: "Diktat", sub: "mit Fn; Cloud nur zum Lernen") {
                     fixed("immer auf dem Mac"); post(.dictation) }
                 SettingRow(title: "Call", sub: "du und die anderen im Gespräch") { live(.call); post(.call) }
                 SettingRow(title: "Raum", sub: "nur das Mikrofon, z.B. Vorlesung") { live(.room); post(.room) }
@@ -101,11 +101,11 @@ struct RecordingPane: View {
                     Text("an ElevenLabs und OpenRouter senden").textStyle(t.Font.caption, t.Color.textMuted)
                 }
             }
-            SettingRow(title: "ElevenLabs", sub: "Live-Mitschrift und genauere Fassung") {
+            SettingRow(title: "ElevenLabs", sub: "live scribe_v3_live, danach scribe_v3") {
                 keyField("ElevenLabs", has: k, text: $model.ui.keyDraft, openRouter: false).focused($keyFocused)
                 state(k, .elevenLabs)
             }
-            SettingRow(title: "OpenRouter", sub: "nur genauere Fassung, viele Modelle") {
+            SettingRow(title: "OpenRouter", sub: "nur danach, ohne Training, viele Modelle") {
                 VStack(alignment: .leading, spacing: t.Spacing.s6) {
                     HStack(spacing: t.Spacing.s12) {
                         keyField("OpenRouter", has: o, text: $model.ui.orDraft, openRouter: true)
@@ -114,14 +114,14 @@ struct RecordingPane: View {
                     modelPicker
                 }
             }
-            SettingRow(title: "Fassung über", sub: "Automatisch: ElevenLabs, bei leerem Kontingent OpenRouter") {
+            SettingRow(title: "Fassung über", sub: "Automatisch: ElevenLabs, bei Fehler oder Kontingent OpenRouter") {
                 Segments(options: [(PostService.elevenLabs, "ElevenLabs"), (.openRouter, "OpenRouter"),
                                    (.auto, "Automatisch")],
                          selection: Binding(get: { model.settings.postService },
                                             set: { s in model.change { $0.postService = s } }),
                          enabled: { s in s == .openRouter ? o : s == .elevenLabs ? k : k || o })
             }
-            SettingRow(title: "Monatsgrenze", sub: "danach nur noch auf dem Mac", last: true) {
+            SettingRow(title: "Monatsgrenze", sub: "zählt je Spur; danach nur der Mac", last: true) {
                 Picker("Monatsgrenze", selection: Binding(get: { model.settings.cloudLimitMinutes ?? 0 },
                                                           set: { model.setLimit($0 == 0 ? nil : $0) })) {
                     ForEach([0, 60, 300, 600, 1200, 3000], id: \.self) { m in
@@ -173,7 +173,7 @@ struct RecordingPane: View {
         return toggle(model.settings.effective(m, hasKey: k, openRouterKey: o).post == .elevenLabs) { on in
             model.change { try $0.set(m, post: on ? .elevenLabs : .off, hasKey: k, openRouterKey: o) }
         }
-        .disabled(!k && !o).accessibilityLabel("Genauere Fassung danach")
+        .disabled(!k && !o).accessibilityLabel("Cloud-Fassung danach")
     }
     /// A key straight into the keychain (M.7); the field in the theme's own frame, no system focus ring.
     private func keyField(_ name: String, has: Bool, text: Binding<String>, openRouter: Bool) -> some View {

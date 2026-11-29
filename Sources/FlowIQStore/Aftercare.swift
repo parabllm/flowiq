@@ -45,10 +45,7 @@ public actor PostQueue {
         if let i = jobs.firstIndex(where: { $0.id == job.id }) { jobs[i] = job } else { jobs.append(job) }
         save()
     }
-    func remove(_ id: String) {
-        jobs.removeAll { $0.id == id }
-        save()
-    }
+    func remove(_ id: String) { jobs.removeAll { $0.id == id }; save() }
     func release(paused: Bool, at now: Date) {
         for i in jobs.indices where paused || !jobs[i].paused { jobs[i].due = now }
     }
@@ -77,18 +74,21 @@ public actor Aftercare {
     let store: TranscriptStore, queue: PostQueue, processor: any PostProcessor, usage: (any CloudUsage)?
     let ledger: CorrectionLedger?, textStage: Stage?, terms: @Sendable () async -> [String]
     let now: @Sendable () -> Date, history: URL
+    let speakers: Speakers?  // the separation on the Mac (v1.3), see `separate`
+    var labeling: Task<Void, Never>?
     private var postEnabled: [RecordingMode: Bool], pump: Task<Void, Never>?, again = false
     private var dictations: [String: [String: String]] = [:]
     /// Audio whose move into the archive failed: it stays in the raw folder, shown and tried again on each trigger.
     public private(set) var unarchived: [(item: URL, file: URL, mode: RecordingMode, seconds: Double)] = []
     static let emptyLimit = 3  // empty results in a row, then the job waits for a click (review 15.11.)
     public typealias Stage = @Sendable () async -> TextStage
+    public typealias Speakers = @Sendable (URL) async -> [SpeakerTurn]
     public init(store: TranscriptStore, queue: PostQueue, processor: any PostProcessor,
                 postEnabled: [RecordingMode: Bool], usage: (any CloudUsage)? = nil, ledger: CorrectionLedger? = nil,
                 textStage: Stage? = nil, confirmedTerms: @escaping @Sendable () async -> [String],
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                speakers: Speakers? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         (self.store, self.queue, self.processor, self.postEnabled) = (store, queue, processor, postEnabled)
-        self.usage = usage
+        (self.usage, self.speakers) = (usage, speakers)
         (self.ledger, self.textStage, terms, self.now) = (ledger, textStage ?? store.textStage, confirmedTerms, now)
         history = store.locations.dataFolder.appending(path: "nachlauf/diktat-nachlauf.jsonl")
         let lines = TranscriptStore.lines(history, fs: store.fs, log: store.log)
@@ -98,7 +98,8 @@ public actor Aftercare {
     }
     public var visibleState: AftercareState {
         get async {
-            let jobs = await queue.jobs, paused = jobs.filter { $0.paused || $0.held }.count
+            let jobs = await queue.jobs.filter { postEnabled[$0.mode] == true || $0.choice != nil }  // as nextDue
+            let paused = jobs.filter { $0.paused || $0.held }.count
             return jobs.isEmpty ? .idle : paused > 0 ? .paused(count: paused) : .waiting(count: jobs.count)
         }
     }
@@ -127,6 +128,10 @@ public actor Aftercare {
             "nachlauf": .string(postEnabled[mode] == true ? "an" : "aus")]))
         try await live.stop(seconds: durationSeconds, cloudSeconds: cloudLiveSeconds, quelle: place.path)
         await store.ended(live.url)
+        if mode == .call {  // the other side's speakers; the room stays one speaker (measured, no gain)
+            separate(live.url, audio: TranscriptStore.list(place).first { $0.hasPrefix("desktop") }
+                .map { place.appending(path: $0) }, mode: mode)
+        }
         guard postEnabled[mode] == true else {
             return try await store.edit(live.url) { doc in
                 (doc.fields["panotti_phase"], doc.fields["pipeline"]) = ("final-lokal", "panotti-live+lokal")
@@ -166,6 +171,7 @@ public actor Aftercare {
     /// Returns when no attempt runs and nothing is due.
     public func settle() async {
         while let running = pump { await running.value }
+        await labeling?.value
     }
     private func kick() {
         again = true

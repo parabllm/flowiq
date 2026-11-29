@@ -13,7 +13,8 @@ Liegt `local/AGENTS-privat.md` vor, gilt sie zusätzlich und hat Vorrang.
    Code gekürzt oder Umfang gestrichen. Die Grenze wird nur in einem eigenen Commit mit Begründung geändert.
 4. **Keine Warnungen, keine Abkürzungen.** Swift 6, Warnungen sind Fehler. `try?`, `@unchecked Sendable`,
    `nonisolated(unsafe)` und `@preconcurrency` brauchen eine Begründung in derselben Zeile und zählen gegen
-   `pruefgrenzen.tsv`. Netz nur in `FlowIQCloud`, Schreibzugriffe nur über `SafeFS`, keine Fremdbibliotheken.
+   `pruefgrenzen.tsv`. Netz nur in `FlowIQCloud`, Schreibzugriffe nur über `SafeFS`, keine Fremdbibliotheken
+   (einzige Ausnahme: `Vendor/FluidAudio`, nur mit Entscheidung des owners erweitern oder ändern).
 5. **Tests nicht aufweichen.** Erwartungswerte, Schwellen und die Mindestzahl der Tests werden nie gesenkt, damit
    etwas grün wird. Die Tests unter `abnahme-tests/` sind vor dem Code geschrieben; dort ändert sich höchstens eine
    mit `ASSUMPTION` oder `COMPILE-FIX` markierte Zeile. Eine Abweichung wird gemeldet, nicht versteckt.

@@ -97,7 +97,7 @@ struct SetupView: View {
             HStack(spacing: t.Spacing.s12) {
                 BrandMark().frame(height: t.Size.appMark)
                 VStack(alignment: .leading, spacing: t.Spacing.s2) {
-                    Text("Vier Rechte, dann läuft \(app.profile.displayName).").textStyle(t.Font.smallMedium)
+                    Text("Vier Rechte, ein Modell, dann geht \(app.profile.displayName).").textStyle(t.Font.smallMedium)
                     Text("Jedes Recht hat genau einen Zweck.").textStyle(t.Font.caption, t.Color.textMuted)
                 }
             }
@@ -130,7 +130,7 @@ struct SetupView: View {
             HStack {
                 Explain(title: "Was \(app.profile.displayName) damit nicht tut", text: "Kein Bild vom Bildschirm, nur "
                         + "Ton. Keine Tastatureingaben speichern, nur Fn und deine Kurzbefehle erkennen. Diktat-Ton "
-                        + "verlässt den Mac nur mit eingeschalteter genauerer Fassung und Schlüssel.")
+                        + "verlässt den Mac nur mit Schlüssel und Cloud-Schalter, Namen aus dem Wörterbuch dann mit.")
                 Spacer()
                 Button("Fertig") { app.setupWindow.hide() }.buttonStyle(FlowButton()).keyboardShortcut(.cancelAction)
             }

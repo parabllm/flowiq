@@ -90,6 +90,7 @@ Nummern nach dem Prüfbericht (Abschnitt 11, Ä-1 bis Ä-11), dazu der Abgleich 
 | `FlowIQStore` | Vault-Vertrag, Live-Datei, Phasen, Archiv, Fassungskopien, Diktat-Journal, Lexikon-Datei, Vorgänger-Lesepfad | Core, Log, Text | 630 / 720 |
 | `FlowIQCloud` (bis P5 Ordner `FlowIQPost`) | einziges Modul mit Netz: ElevenLabs Realtime als `LiveRecognizer`, Nachlauf als `PostProcessor`, Warteschlange, Schlüsselbund, Verbrauchszähler, Cloud-Richtlinie, Echo-Filter | Core, Log | 500 / 570 |
 | `FlowIQDevices` | Geräte-Import DVT1600 und ZEPHYR nur lesend, Journal, Ignorierliste, Uhrkorrektur, Übernahme aus der Vorgänger-App | Core, Log | 770 / 880 |
+| `FlowIQSpeakers` | Sprecher auf dem Mac nach dem Stopp (v1.3): Hülle um den eingebundenen Offline-Teil von FluidAudio, Modell read-only aus dem Bündel, kein Netz, kein Schreiben | FluidAudio (`Vendor/`) | 150 / 180 |
 | `FlowIQ` (App) | Koordinator, Menüleiste, Pille, Einstellungen, Einrichten, Vorschlagsliste, Wort-Orakel, Selbsttest, Theme | alle | 1.600 / 1.800 |
 | `flowiq-tool` (`FlowIQTool`) | `replay`, `erkennen`, `spurpruefung`, `protokoll`, `abnahme`, `vertrag`, `schutzliste`, `vorschlaege` | Core, Log, Text, Store, Audio | 400 / 460 |
 | **GESAMT** | | | **8.500 / 9.000** (Z-06, bindet immer) |
@@ -456,7 +457,7 @@ let strict: [SwiftSetting] = [.swiftLanguageMode(.v6), .enableUpcomingFeature("E
 // .testTarget je Modul
 ```
 
-Diese Einstellungen hat die Paketbeschreibung mit dem installierten SwiftPM angenommen [T, `swift package dump-package`]. Keine `unsafeFlags`, insbesondere kein `-disable-dynamic-actor-isolation` (die Vorgänger-App setzt es, Talkie auch, K-06). Keine Fremdbibliotheken.
+Diese Einstellungen hat die Paketbeschreibung mit dem installierten SwiftPM angenommen [T, `swift package dump-package`]. Keine `unsafeFlags`, insbesondere kein `-disable-dynamic-actor-isolation` (die Vorgänger-App setzt es, Talkie auch, K-06). Keine Fremdbibliotheken aus dem Netz; einzige Ausnahme seit v1.3 (Entscheidung des owners) ist der Offline-Teil der Sprechertrennung von FluidAudio 0.18.3, eingebunden als lokales Paket `Vendor/FluidAudio` ohne Netz-Code, das als fremder Code eigene Warnungsregeln hat und nicht unter `check.sh` fällt.
 
 ### E.2 Ordner
 

@@ -225,6 +225,7 @@ public actor TranscriptStore {
                     : "panotti-live" + via, nil,
                  device ? doc.fields["aufnahme"] : "\"\(item)\"")
             (doc.fields["sprecher_erkannt"], doc.fields["fachbegriffe"]) = (String(t.speakersDetected), String(terms))
+            doc.fields["sprecher_lokal"] = nil  // v1.3: the after-run's speakers replace those from the Mac
             (doc.fields["nachlauf_quelle"], doc.fields["cloud_minuten"], doc.body) =
                 (source, VaultDoc.minutes(minutes), doc.title + body)
             if mode == .call {
