@@ -31,6 +31,7 @@ extension Aftercare {
         if n > 0 { doc.fields["neufassung_von"] = base + ".md" }
         doc.others = ["geraet", "quelle_stift_original", "sha256", "sha256_geraet", "aktive_sprechzeit",
                       "wort_konfidenz_mittel", "qualitaet_status", "neufassung_von"]
+        if !post { Self.cloud(&doc, "aus") }
         try store.fs.claimNew(url, with: doc.data)
         separate(url, audio: audio, mode: .device)
         guard post else { return url }
@@ -53,8 +54,12 @@ extension Aftercare {
             audio: tracks, mode: mode, language: String((doc.fields["sprache"] ?? "de").prefix(2)), seconds: seconds,
             due: now())
         (job.choice, job.model, job.due, job.paused, job.held) = (choice ?? .auto, model, now(), false, false)
+        job.marked = true  // the click is the mark (v1.3.1)
         await queue.put(job)
-        try await store.edit(file) { $0.fields["nachlauf"] = "wartet" }
+        try await store.edit(file) { doc in
+            doc.fields["nachlauf"] = "wartet"
+            Self.cloud(&doc, "markiert")
+        }
         await trigger(.timer)
     }
 }

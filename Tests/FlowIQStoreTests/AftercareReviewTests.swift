@@ -322,8 +322,9 @@ struct AftercareReviewTests {
     }
 
     /// A job once held at the month's limit was picked in every round, past its pause and its `due`: 123 tries
-    /// of one refused job within six minutes. Held only waits for the limit; a refusal is tried once until a click.
-    @Test func aHeldJobRunsOnceWhenTheLimitClearsAndThenKeepsItsPause() async throws {
+    /// of one refused job within six minutes. v1.3.1: a held job does NOT start by itself when the limit clears; a
+    /// click runs it, and then it keeps its pause like any job.
+    @Test func aHeldJobWaitsForAClickAndThenKeepsItsPause() async throws {
         let rig = try Rig([.rejected("400 invalid_parameters"), .server(status: 503), nil])
         defer { rig.remove() }
         await rig.usage.fill(true)
@@ -333,7 +334,10 @@ struct AftercareReviewTests {
         #expect(try rig.field(file, "nachlauf") == "angehalten")
         await rig.usage.fill(false)
         for trigger in [AftercareTrigger.timer, .timer, .appStart, .networkBack] { await rig.later(60, trigger) }
-        #expect(await rig.post.calls == 1, "refused once, then it waits for a click")
+        #expect(await rig.post.calls == 0, "no trigger starts a held job by itself (v1.3.1)")
+        #expect(await rig.aftercare.holds()[file.path] == "Monatsgrenze erreicht")
+        await rig.later(1, .startHeld)  // "Alle angehaltenen starten"
+        #expect(await rig.post.calls == 1, "the click runs it, refused once, then it waits for a click again")
         #expect(await rig.aftercare.rejection != nil)
         #expect(await rig.aftercare.visibleState == .paused(count: 1))
         await rig.later(1, .click)

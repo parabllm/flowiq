@@ -129,12 +129,27 @@ struct RecordingPane: View {
                     }
                 }
                 .labelsHidden().fixedSize()
-                Text("bisher \(Duration.seconds(model.ui.cloudSeconds).hoursAndMinutes)" + (model.ui.openRouterUSD > 0
-                    ? " · OpenRouter \(model.ui.openRouterUSD.formatted(.number.precision(.fractionLength(2)))) $"
-                    : ""))
-                    .textStyle(t.Font.caption, t.Color.textMuted)
+            }
+            usage
+        }
+    }
+    /// "Cloud diesen Monat: X h von Y h", from 80 % a hint line (v1.3.1, R-101).
+    private var usage: some View {
+        let t = FlowIQTheme.self, used = model.ui.cloudSeconds, limit = model.settings.cloudLimitMinutes
+        let line = "Cloud diesen Monat: " + Duration.seconds(used).hoursAndMinutes
+            + (limit.map { " von " + Duration.seconds($0 * 60).hoursAndMinutes } ?? "")
+        let near = limit.map { used >= Double($0) * 60 * 0.8 } ?? false
+        return VStack(alignment: .leading, spacing: t.Spacing.s2) {
+            Text(line + (model.ui.openRouterUSD > 0 ? " · OpenRouter "
+                + model.ui.openRouterUSD.formatted(.number.precision(.fractionLength(2))) + " $" : ""))
+                .textStyle(t.Font.caption, t.Color.textMuted)
+            if near {
+                Text("Fast erreicht: darüber hinaus bleibt alles auf dem Mac.").textStyle(t.Font.micro,
+                                                                                         t.Color.warningText)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, t.Spacing.s4)
+        .overlay(alignment: .bottom) { Hairline(hidden: true) }
     }
     private func reason(_ b: (text: String, step: String, run: () -> Void)) -> some View {
         let t = FlowIQTheme.self
@@ -168,12 +183,14 @@ struct RecordingPane: View {
             .accessibilityLabel("Live-Mitschrift \(m == .call ? "Call" : "Raum")")
             .frame(width: FlowIQTheme.Main.live, alignment: .leading)
     }
+    /// Never, marked only, always (v1.3.1); a dictation offers never and always.
     private func post(_ m: RecordingMode) -> some View {
         let (k, o) = (model.ui.hasKey, model.ui.openRouterKey)
-        return toggle(model.settings.effective(m, hasKey: k, openRouterKey: o).post == .elevenLabs) { on in
-            model.change { try $0.set(m, post: on ? .elevenLabs : .off, hasKey: k, openRouterKey: o) }
-        }
-        .disabled(!k && !o).accessibilityLabel("Cloud-Fassung danach")
+        let offered = m == .dictation ? [PostLevel.never, .always] : PostLevel.allCases
+        let binding = Binding(get: { model.settings.effective(m, hasKey: k, openRouterKey: o).level },
+                              set: { l in model.change { try $0.set(m, level: l, hasKey: k, openRouterKey: o) } })
+        return Segments(options: offered.map { ($0, $0.word) }, selection: binding, enabled: { $0 == .never || k || o })
+            .disabled(!k && !o).accessibilityLabel("Cloud-Fassung danach")
     }
     /// A key straight into the keychain (M.7); the field in the theme's own frame, no system focus ring.
     private func keyField(_ name: String, has: Bool, text: Binding<String>, openRouter: Bool) -> some View {

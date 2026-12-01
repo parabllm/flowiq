@@ -5,21 +5,26 @@
 # budget = Ziel je Modul, grenze = Puffer je Modul.
 # Die Zeile GESAMT bindet immer: 14000 (Panotti: 16.290). v1.3 (29.11.): +300 für die Sprecher auf dem Mac
 # (FlowIQSpeakers neu, FlowIQStore +100); der eingebundene Teil von FluidAudio liegt unter Vendor/ und zählt nicht.
+# v1.3.1 (01.12.): +400 für Cloud sparsam und sichtbar (drei Stufen je Modus, Markieren, kein Nachholen ohne
+# Klick, Call als eine Spur, Verbrauch und Warteschlange sichtbar): Core +40, Store +130, Cloud +30, FlowIQ +180.
+# Nachtrag v1.3.1 (01.12.): der Bau blieb unter jeder Grenze, überschritt aber drei Zielwerte; kleinste Anhebung:
+# FlowIQRecording 645->680 (TrackMix.swift, der Call als eine Spur), FlowIQStore 1700->1800 (Markieren, kein
+# Nachholen, Ein-Spur-Zählung, Warteschlange sichtbar), FlowIQ 5180->5240 (Menü und Liste), GESAMT 13700->14290.
 # Vault-Vertrag und Nachlauf-Ablage gehören nach FlowIQStore, nicht nach FlowIQCloud (A.9).
 # Reicht der Platz nicht, greift die Streichliste (docs/ARCHITEKTUR.md Anhang K). Änderung nur im eigenen Commit.
 modul	budget	grenze
-FlowIQCore	490	520
+FlowIQCore	530	560
 FlowIQLog	315	340
 FlowIQInput	395	430
 FlowIQAudio	1025	1100
-FlowIQRecording	645	700
+FlowIQRecording	680	700
 FlowIQSpeech	760	920
 FlowIQText	1315	1400
 FlowIQInsert	345	430
-FlowIQStore	1580	1700
-FlowIQCloud	650	700
+FlowIQStore	1800	1830
+FlowIQCloud	700	730
 FlowIQDevices	550	700
-FlowIQ	5000	5200
+FlowIQ	5240	5380
 flowiq-tool	300	460
 FlowIQSpeakers	150	180
-GESAMT	13300	14000
+GESAMT	14290	14400

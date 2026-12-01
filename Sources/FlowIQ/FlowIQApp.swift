@@ -275,14 +275,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let store = TranscriptStore(locations: place, fs: fs, log: log, speakerName: Recorder.speaker,
                                         textStage: { await lexicon.current() }, oracle: { await oracle.answer($0,
                                             since: .now) })
-            let enabled = Dictionary(uniqueKeysWithValues: RecordingMode.allCases.map {
-                ($0, post != nil && settings?.effective($0, hasKey: keys.hasKey, openRouterKey: orKeys.hasKey).post
-                    == .elevenLabs) })
+            let level = { (m: RecordingMode) in post == nil ? PostLevel.never
+                : settings?.effective(m, hasKey: keys.hasKey, openRouterKey: orKeys.hasKey).level ?? .never }
+            let enabled = Dictionary(uniqueKeysWithValues: RecordingMode.allCases.map { ($0, level($0) == .always) })
+            // A call's after-run gets one mixed mono file instead of two tracks (v1.3.1); the mix lands in the archive.
+            let mix: Aftercare.Mixer? = post == nil ? nil : Self.mixTracks(archive: place.archiveAudio, fs: fs)
             return Filing(fs: fs, store: store, aftercare: Aftercare(
                 store: store, queue: PostQueue(folder: paths.support.appending(path: "nachlauf"), fs: fs, log: log),
-                processor: post ?? NoPost(), postEnabled: enabled, usage: cloud.usage, ledger: stack.ledger,
+                processor: post ?? NoPost(), postEnabled: enabled,
+                onlyMarked: Set(RecordingMode.allCases.filter { level($0) == .marked }), usage: cloud.usage,
+                ledger: stack.ledger,
                 confirmedTerms: { CloudTerms.post(from: await lexicon.entries(), limit: CloudTerms.long) },
-                speakers: separate))
+                speakers: separate, mixTracks: mix))
         }
         let recorder = Recorder(paths: paths, conductor: stack.conductor, log: log,
                                 filing: filing(model.settings.locations(paths)), cloud: cloud, busy: stack.busy,
@@ -298,8 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     archive: place.archiveAudio),
                 fs: SafeFS(paths: paths, vault: [place.archiveAudio]), log: log, transcriber: DeviceSpeech(log: log),
                 filing: DeviceStore(recorder: recorder), post: { [weak model] in await MainActor.run {
-                    model?.settings.effective(.device, hasKey: keys.hasKey, openRouterKey: orKeys.hasKey).post
-                        == .elevenLabs } },
+                    model?.settings.effective(.device, hasKey: keys.hasKey, openRouterKey: orKeys.hasKey).level
+                        == .always } },
                 gate: ThrottleGate(stack.busy), busy: stack.busy)
             Task {  // the ring at the pill (R-072)
                 for await p in importer.progress {
@@ -350,6 +354,10 @@ nonisolated struct NoPost: PostProcessor {
 }
 
 extension AppDelegate {
+    /// A call's two tracks as one mono file for the after-run (v1.3.1): the mix lands in the archive, sent once.
+    nonisolated static func mixTracks(archive: URL, fs: SafeFS) -> Aftercare.Mixer {
+        { files in TrackMix.mono(files, folder: archive, fs: fs, name: "gemischt-\(UUID().uuidString.prefix(8))") }
+    }
     /// The separation as the after-run takes it: turns of FlowIQSpeakers as the store's, a failure only logged.
     nonisolated static func separate(_ local: LocalSpeakers, log: EventLog) -> Aftercare.Speakers {
         { audio in

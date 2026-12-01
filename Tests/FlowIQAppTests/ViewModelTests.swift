@@ -56,8 +56,8 @@ private func items(_ s: MenuState) -> [MenuEntry] { StatusMenuModel.entries(s).f
         #expect(rows.filter(\.checked).isEmpty)
         #expect(rows.filter { $0.kind == .item }.allSatisfy { $0.action == .keyField })
         let keyed = StatusMenuModel.cloud(state(key: true))
-        #expect(keyed.first { $0.id == "post-dictation" }?.checked == true)
-        #expect(keyed.first { $0.id == "post-call" }?.action == .post(.call))
+        #expect(keyed.first { $0.id == "post-dictation" }?.checked == false, "dictation never (v1.3.1)")
+        #expect(keyed.first { $0.id == "post-call" }?.submenu?.first { $0.checked }?.action == .post(.call, .marked))
     }
 
     @Test func alertsComeFirstWithTheirNextStep() {

@@ -15,7 +15,7 @@ struct ModeSettingsTests {
 
     @Test func defaultsPerMode() {
         let s = Settings.defaults(for: .production)
-        #expect(s[.dictation] == ModeConfig(live: .appleLocal, post: .elevenLabs, language: .de), "dictation after-run is ON by default (leadership decision)")  // ASSUMPTION: ModeConfig is Equatable
+        #expect(s[.dictation] == ModeConfig(live: .appleLocal, post: .off, language: .de), "dictation after-run is OFF by default (v1.3.1, 01.12.2026: owner's order)")  // ASSUMPTION: ModeConfig is Equatable
         for mode in [RecordingMode.call, .room, .device] {
             #expect(s[mode].live == .appleLocal, "\(mode)")  // ASSUMPTION: assumed API, see the Support header
             #expect(s[mode].language == .de, "\(mode)")  // ASSUMPTION: assumed API, see the Support header
@@ -29,7 +29,7 @@ struct ModeSettingsTests {
         #expect(s[.call].post == expected)  // ASSUMPTION: assumed API, see the Support header
         #expect(s[.room].post == expected)  // ASSUMPTION: assumed API, see the Support header
         #expect(s[.device].post == expected)  // ASSUMPTION: assumed API, see the Support header
-        #expect(s[.dictation].post == .elevenLabs, "dictation default does not follow Panotti's switch")  // ASSUMPTION: assumed API, see the Support header
+        #expect(s[.dictation].post == .off, "dictation default does not follow Panotti's switch (v1.3.1: never)")  // ASSUMPTION: assumed API, see the Support header
     }
 
     @Test func choicesSurviveASaveAndLoadAndUseTheDocumentedRawValues() async throws {
@@ -140,6 +140,12 @@ struct ModeSettingsTests {
         let file = try await rig.begin(mode, at: when, language: language, live: live)  // ASSUMPTION: assumed API, see the Support header
         await rig.add(file, Line(seconds: 1, speaker: "Mara", text: "Probesatz."))
         try await rig.finish(file, seconds: 60, raw: try rig.makeRaw(mode, at: when, seconds: 60))
+        // ASSUMPTION (v1.3.1, owner's order 01.12.): a recording that ran live via ElevenLabs is not sent again by
+        // itself after the stop, only by a click; the click here is the after-run this test is about.
+        if live == .elevenLabsRealtime && post == .elevenLabs {
+            try await rig.aftercare.postNow(file.url, mode: mode, choice: .elevenLabs, model: nil)
+            await rig.aftercare.settle()
+        }
         let doc = try readDoc(file.url)
         #expect(doc.value("live_quelle") == (live == .appleLocal ? "apple-lokal" : "elevenlabs-scribe-v3-live"))  // M.10
         #expect(doc.value("sprache") == language)

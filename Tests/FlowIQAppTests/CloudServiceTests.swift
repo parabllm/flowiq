@@ -13,7 +13,10 @@ import Testing
         s.openRouterKey = true
         let rows = StatusMenuModel.cloud(s)
         #expect(rows.first { $0.id == "post-call" }?.checked == true)
-        #expect(rows.first { $0.id == "post-call" }?.action == .post(.call))
+        #expect(rows.first { $0.id == "post-call" }?.submenu?.map(\.action) == [.post(.call, .never),
+            .post(.call, .marked), .post(.call, .always)], "a level per mode (v1.3.1)")
+        #expect(rows.first { $0.id == "post-call" }?.detail == "nur markierte")
+        #expect(rows.first { $0.id == "post-dictation" }?.submenu?.map(\.title) == ["nie", "immer"])
         #expect(rows.first { $0.id == "live-call" }?.action == .keyField)  // live stays ElevenLabs or local
         s.openRouterUSD = 1.234
         #expect(StatusMenuModel.cloud(s).contains { $0.title == "OpenRouter: 1,23 $" })

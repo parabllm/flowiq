@@ -36,7 +36,14 @@ extension Settings {
         let ok = choices(for: mode, hasKey: hasKey, openRouterKey: openRouterKey)
         return ModeConfig(live: ok.live.contains(c.live) || ok.live.isEmpty ? c.live : .appleLocal,
                           post: ok.post.contains(c.post) ? c.post : .off,
-                          language: ok.languages.contains(c.language) ? c.language : .de)
+                          language: ok.languages.contains(c.language) ? c.language : .de, marked: c.marked)
+    }
+    /// The level as one choice (v1.3.1): a dictation is never marked; `never` keeps the switch off.
+    public mutating func set(_ mode: RecordingMode, level: PostLevel, hasKey: Bool,
+                             openRouterKey: Bool = false) throws(ModeChoiceError) {
+        guard level != .marked || mode != .dictation else { throw .notOffered }
+        try set(mode, post: level == .never ? .off : .elevenLabs, hasKey: hasKey, openRouterKey: openRouterKey)
+        self[mode].marked = level == .marked
     }
 }
 

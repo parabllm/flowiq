@@ -240,11 +240,17 @@ actor Recorder {
             r.desktopSilent = a.tracks.dropFirst().contains { $0.meter.silent }
             (r.levels, r.device) = (a.tracks.map(\.meter.level), a.device)
             r.cloudSeconds = await cloud.usage.seconds(kind == .call ? [.callMic, .callDesktop] : [.room])
+            r.marked = await filing.aftercare.isMarked(a.transcript.url)
             out.append(r)
         }
         return out
     }
     func liveFile(_ kind: SessionKind) -> URL? { active[kind]?.transcript.url }
+    /// The menu's "Diese Aufnahme genau (Cloud)" (v1.3.1): the mark is used up at the stop.
+    func markCloud(_ kind: SessionKind) async {
+        guard let url = liveFile(kind) else { return }
+        await filing.aftercare.mark(url, !(await filing.aftercare.isMarked(url)))
+    }
     /// The microphone track's speaker: the first word of the account name (A.1), as the after-run names it.
     static var speaker: String { String(NSFullUserName().split(separator: " ").first ?? "Ich") }
     private func held() throws -> RecordingLock {

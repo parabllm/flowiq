@@ -80,11 +80,11 @@ import Testing
                 == "/tmp/flowiq-dev-live.md")
     }
 
-    @Test func afterRunStaysOnButOnlyWorksWithAKey() {  // (7)
+    @Test func afterRunStaysOnButOnlyWorksWithAKey() {  // (7); v1.3.1: dictation never, the others marked only
         let s = FlowIQCore.Settings.defaults(for: .production)
         for m in RecordingMode.allCases {
-            #expect(s[m].post == .elevenLabs)
-            #expect(s.effective(m, hasKey: true).post == .elevenLabs)
+            #expect(s[m].level == (m == .dictation ? .never : .marked))
+            #expect(s.effective(m, hasKey: true).level == (m == .dictation ? .never : .marked))
             #expect(s.effective(m, hasKey: false).post == .off)
             #expect(!CloudPolicy(settings: s, hasKey: false).allows(.post, for: m))
         }

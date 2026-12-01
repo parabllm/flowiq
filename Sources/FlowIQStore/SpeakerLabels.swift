@@ -32,6 +32,21 @@ enum SpeakerLabels {
             return last
         }
     }
+    /// The after-run's segments of one mixed call track (v1.3.1): a segment that starts while the owner speaks keeps
+    /// the owner's name. An own line runs from its start to the next line of either track (at least 1 s, at most
+    /// 30 s), so the other side's lines in between stay theirs.
+    static func ownSegments(_ segments: [PostSegment], starts: [Double], mine: [Bool], owner: String) -> [PostSegment] {
+        let order = starts.indices.sorted { starts[$0] < starts[$1] }
+        var spans: [Range<Double>] = []
+        for (k, i) in order.enumerated() where mine[i] {
+            let a = starts[i], next = k + 1 < order.count ? starts[order[k + 1]] : a + window
+            spans.append(a..<min(a + window, max(a + 1, next)))
+        }
+        return segments.map { seg in
+            spans.contains { $0.contains(seg.start) } ? PostSegment(start: seg.start, speaker: owner, text: seg.text)
+                : seg
+        }
+    }
 }
 
 extension TranscriptStore {

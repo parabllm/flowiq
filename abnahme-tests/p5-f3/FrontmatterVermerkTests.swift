@@ -62,6 +62,10 @@ struct FrontmatterVermerkTests {
         defer { rig.remove() }
         let live = try await switched(rig)
         try await rig.finish(live, seconds: 360, raw: try rig.makeRaw(.room, at: when, seconds: 360), cloudLiveSeconds: 240)  // ASSUMPTION: assumed API, see the Support header
+        // ASSUMPTION (v1.3.1, owner's order 01.12.): a recording that ran live via ElevenLabs is not sent again by
+        // itself after the stop, only by a click; the click here is the after-run this test is about.
+        try await rig.aftercare.postNow(live.url, mode: .room, choice: .elevenLabs, model: nil)
+        await rig.aftercare.settle()
         let doc = try readDoc(live.url)
         #expect(doc.value("panotti_phase") == "final-elevenlabs")
         #expect(doc.value("nachlauf_quelle") == "elevenlabs-scribe-v3")
@@ -139,6 +143,10 @@ struct FrontmatterVermerkTests {
         try await control.finish(plain, seconds: 360, raw: try control.makeRaw(.room, at: when, seconds: 360))
         let mixed = try await switched(cloud)
         try await cloud.finish(mixed, seconds: 360, raw: try cloud.makeRaw(.room, at: when, seconds: 360), cloudLiveSeconds: 240)  // ASSUMPTION: assumed API, see the Support header
+        // ASSUMPTION (v1.3.1, owner's order 01.12.): the cloud recording is not sent again by itself; the click runs
+        // its after-run, so both sides reach the same phase and the header keys can be compared.
+        try await cloud.aftercare.postNow(mixed.url, mode: .room, choice: .elevenLabs, model: nil)
+        await cloud.aftercare.settle()
         let a = try readDoc(plain.url), b = try readDoc(mixed.url)
         for key in oldKeys where key != "quelle" && key != "aufnahme" {
             #expect(a.value(key) == b.value(key), "\(key) changed with cloud live: \(a.value(key) ?? "nil") vs \(b.value(key) ?? "nil")")

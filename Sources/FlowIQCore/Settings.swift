@@ -1,6 +1,6 @@
 /// Persistent settings (A.1): a missing key takes the profile default, unknown keys are ignored (`SettingsStore`).
 public struct Settings: Codable, Sendable, Equatable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2  // 2: three after-run levels (v1.3.1)
     public var version: Int, launchAtLogin: Bool
     public var modes: [RecordingMode: ModeConfig]  // live recognizer, after-run and language per mode (M.1)
     public var keepDictationInClipboard = true  // R-117: the last dictation stays on the clipboard for Cmd-V
@@ -18,11 +18,11 @@ public struct Settings: Codable, Sendable, Equatable {
                 modes: [RecordingMode: ModeConfig] = ModeConfig.table(post: .off, dictation: .off)) {
         (self.version, self.launchAtLogin, self.modes) = (version, launchAtLogin, modes)
     }
-    /// Call, room, devices take the predecessor's after-run switch, dictation is on; development sends nothing (D).
+    /// Call, room, devices send only marked recordings (with the predecessor's after-run switch), dictation never
+    /// (v1.3.1, 01.12.: 47 hours went out at the new month); development sends nothing (D).
     public static func defaults(for profile: Profile, panottiPostEnabled: Bool = true) -> Settings {
-        let on = profile == .production
-        return Settings(launchAtLogin: profile.launchAtLoginDefault, modes: ModeConfig.table(
-            post: on && panottiPostEnabled ? .elevenLabs : .off, dictation: on ? .elevenLabs : .off))
+        Settings(launchAtLogin: profile.launchAtLoginDefault, modes: ModeConfig.table(
+            post: profile == .production && panottiPostEnabled ? .elevenLabs : .off, dictation: .off))
     }
     /// The file laid over the encoded defaults key by key, so every new field only needs its declaration (A4).
     static func decode(_ data: Data, over defaults: Settings) throws -> Settings {
@@ -33,9 +33,15 @@ public struct Settings: Codable, Sendable, Equatable {
         guard var file = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CocoaError(.coderReadCorrupt)
         }
-        if let modes = file["modes"] as? [String: Any] {
-            file["modes"] = modes.filter { RecordingMode(rawValue: $0.key) != nil }
+        if var modes = file["modes"] as? [String: Any] {
+            modes = modes.filter { RecordingMode(rawValue: $0.key) != nil }
+            if file["version"] as? Int ?? 1 < 2 {  // a file before v1.3.1: dictation never, the others marked only
+                for (key, value) in modes { modes[key] = (value as? [String: Any] ?? [:]).merging(
+                    key == "dictation" ? ["post": "off"] : ["marked": true]) { $1 } }
+            }
+            file["modes"] = modes
         }
+        if file["version"] as? Int ?? 1 < 2 { file["version"] = Settings.currentVersion }
         let merged = lay(try JSONSerialization.jsonObject(with: JSONEncoder().encode(defaults)), file)
         return try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: merged))
     }

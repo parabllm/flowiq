@@ -3,6 +3,7 @@ nonisolated struct Running: Equatable, Sendable {
     let kind: SessionKind, language: RecordingLanguage, started: Date
     var engine = LiveEngine.appleLocal, sending = false, fallback: SwitchReason?, silent = false, offersSwitch = false
     var desktopSilent = false  // `silent` is the microphone only; the desktop has its own (16.11.)
+    var marked = false  // "Diese Aufnahme genau (Cloud)" (v1.3.1)
     var device: String?, cloudSeconds = 0.0, levels: [Float] = []
 }
 
@@ -21,6 +22,8 @@ nonisolated enum AppAlert: Equatable, Sendable {
     case modelMissing(RecordingLanguage, ModelState, dictation: Bool)
     /// Two copies (28.11.): this one runs from the build folder (`other` nil), or a second one was not started.
     case copy(running: String, other: String?)
+    /// The cloud use of the month is at or above 80 % of the limit (v1.3.1): one hint line, no warning colour.
+    case cloudNearLimit(Int, Int)
     var text: String {
         switch self {
         case .micSilent: "Mikrofon liefert keinen Ton"
@@ -55,6 +58,9 @@ nonisolated enum AppAlert: Equatable, Sendable {
         case .modelMissing(let l, let state, let dictation):
             (dictation ? "Diktat nicht erkannt: " : "") + "Sprachmodell \(l.word) " + (state == .downloadable ? "fehlt"
                 : state == .unsupported ? "fehlt: Sprache auf diesem Mac nicht verfügbar" : "nicht geladen")
+        case .cloudNearLimit(let used, let limit):
+            "Cloud diesen Monat: \(Duration.seconds(used * 60).hoursAndMinutes) von "
+                + "\(Duration.seconds(limit * 60).hoursAndMinutes) verbraucht"
         }
     }
     var choosesMic: Bool {
@@ -70,6 +76,7 @@ nonisolated enum AppAlert: Equatable, Sendable {
         case .problem, .micSilent, .noDesktop, .micLost: 0
         case .permission, .tapStopped, .panottiKeys, .modelMissing: 1
         case .postWaiting, .notInserted, .paused: 3
+        case .cloudNearLimit: 4
         default: 2
         }
     }
@@ -95,7 +102,7 @@ nonisolated enum AppAlert: Equatable, Sendable {
         case .modelMissing(let l, .downloadable, _), .modelMissing(let l, .failed, _):
             ("Sprachmodell laden", .installModel(l))
         case .copy(let running, let other): ("Im Finder zeigen", .reveal(URL(filePath: other ?? running)))
-        case .trouble, .modelMissing: ("", nil)
+        case .trouble, .modelMissing, .cloudNearLimit: ("", nil)
         case .panottiKeys: ("Ersatztasten …", .settings)  // FlowIQ rests until Panotti ends or other keys are set
         }
     }
@@ -104,7 +111,8 @@ nonisolated enum AppAlert: Equatable, Sendable {
 nonisolated enum MenuAction: Equatable, Sendable {
     case start(SessionKind, RecordingLanguage), stop(SessionKind), toggleLive(SessionKind), showLive(SessionKind)
     case insertLast, correctLast, open(URL), openAll, words, settings, setup, quit, selfTest, openWindow
-    case liveDefault(RecordingMode), post(RecordingMode), keyField, mic(String?), retryPost, chooseFolder, reconnect
+    case liveDefault(RecordingMode), post(RecordingMode, PostLevel), keyField, mic(String?), retryPost, chooseFolder
+    case reconnect, markCloud(SessionKind), startHeld
     case installModel(RecordingLanguage), allowScreen  // the system question, then the setting (16.11.)
     case recognizeAgain, retryImport, dismissPause(SessionKind), enableImport, devices, reveal(URL)
 }
@@ -117,6 +125,7 @@ nonisolated struct MenuState: Equatable, Sendable {
     var hasKey = false, running: [Running] = [], alerts: [AppAlert] = [], recent: [RecentTranscript] = []
     var newNames = 0, cloudSeconds = 0.0, limitMinutes: Int?, mics: [String: String] = [:], mic: String?
     var openRouterKey = false, openRouterUSD = 0.0  // second after-run service (16.11.)
+    var heldCount = 0  // after-run jobs the month's limit holds (v1.3.1): "Alle angehaltenen starten"
     var activity: [String] = []  // what else runs, as plain lines: a start, a save, the import, a locked dictation
 }
 
@@ -167,8 +176,13 @@ nonisolated enum StatusMenuModel {
                     // no level here: its block glyphs were missing in the menu font (16.11.: boxes)
                     MenuEntry(kind: .info, id: "\(id)Facts", title: facts.compactMap { $0 }.joined(separator: " · ")),
                     MenuEntry(id: "\(id)Live", title: "Live über ElevenLabs",
-                        checked: r.engine != .appleLocal, action: s.hasKey ? .toggleLive(r.kind) : .keyField),
-                    MenuEntry(id: "\(id)Show", title: "Live-Transkript zeigen", action: .showLive(r.kind)),
+                        checked: r.engine != .appleLocal, action: s.hasKey ? .toggleLive(r.kind) : .keyField)]
+            if s.settings.effective(r.kind == .call ? .call : .room, hasKey: s.hasKey, openRouterKey: s.openRouterKey)
+                .level == .marked {  // only at `nur markierte`: at `immer` it goes anyway, at `nie` never (v1.3.1)
+                out.append(MenuEntry(id: "\(id)Mark", title: "Diese Aufnahme genau (Cloud)", checked: r.marked,
+                                     action: .markCloud(r.kind)))
+            }
+            out += [MenuEntry(id: "\(id)Show", title: "Live-Transkript zeigen", action: .showLive(r.kind)),
                     MenuEntry(id: "\(id)Stop", title: "\(name) beenden", key: r.kind == .call ? "u" : "r",
                               action: .stop(r.kind)), MenuEntry(kind: .separator)]
         }
@@ -186,8 +200,12 @@ nonisolated enum StatusMenuModel {
         out += [MenuEntry(id: "microphone", title: "Mikrofon", detail: s.mic.flatMap { s.mics[$0] } ?? "Automatisch",
                           symbol: "mic", submenu: mics(s)), MenuEntry(id: "liveAndPost",
                           title: "Live und genauere Fassung",
-                          detail: Duration.seconds(s.cloudSeconds).hoursAndMinutes, symbol: "cloud", submenu: cloud(s)),
-                MenuEntry(kind: .separator),
+                          detail: Duration.seconds(s.cloudSeconds).hoursAndMinutes, symbol: "cloud", submenu: cloud(s))]
+        if s.heldCount > 0 {  // a job the month's limit held runs only on a click, not by itself (v1.3.1)
+            out.append(MenuEntry(id: "startHeld", title: "Alle angehaltenen starten", symbol: "play.circle",
+                                 badge: s.heldCount, action: .startHeld))
+        }
+        out += [MenuEntry(kind: .separator),
                 MenuEntry(id: "insertLast", title: "Letztes Diktat einfügen", symbol: "doc.on.clipboard", key: "v",
                           action: .insertLast),
                 MenuEntry(id: "correctLastDictation", title: "Letztes Diktat korrigieren", symbol: "pencil", key: "k",
@@ -217,19 +235,31 @@ nonisolated enum StatusMenuModel {
         }
         out.append(MenuEntry(kind: .header, title: "Genauere Fassung in der Cloud"))
         let anyKey = s.hasKey || s.openRouterKey
-        out += RecordingMode.allCases.map { m in
-            MenuEntry(id: "post-\(m.rawValue)", title: name[m] ?? "", checked: s.settings.effective(
-                m, hasKey: s.hasKey, openRouterKey: s.openRouterKey).post == .elevenLabs,
-                action: anyKey ? .post(m) : .keyField)
+        out += RecordingMode.allCases.map { m in  // a level per mode as a submenu (v1.3.1)
+            let level = s.settings.effective(m, hasKey: s.hasKey, openRouterKey: s.openRouterKey).level
+            let offered = m == .dictation ? [PostLevel.never, .always] : PostLevel.allCases
+            return MenuEntry(id: "post-\(m.rawValue)", title: name[m] ?? "", detail: level.word,
+                checked: level != .never, action: anyKey ? nil : .keyField, submenu: anyKey ? offered.map { e in
+                    MenuEntry(id: "post-\(m.rawValue)-\(e.rawValue)", title: e.word, checked: e == level,
+                              action: .post(m, e)) } : nil)
         }
-        let month = s.now.formatted(.dateTime.month(.wide).locale(Locale(identifier: "de_DE")))
+        out += [MenuEntry(kind: .separator), usageLine(s)]
+        if s.openRouterUSD > 0 {
+            out.append(MenuEntry(kind: .info, title: "OpenRouter: " + s.openRouterUSD.formatted(
+                .number.precision(.fractionLength(2)).locale(Locale(identifier: "de_DE"))) + " $"))
+        }
+        out.append(MenuEntry(id: "key", title: "Schlüssel und Dienst …", action: .keyField))
+        return out
+    }
+    /// "Cloud diesen Monat: X h von Y h" with the limit; without one the used hours alone (v1.3.1, R-101).
+    static func usageLine(_ s: MenuState) -> MenuEntry {
         let used = Duration.seconds(s.cloudSeconds).hoursAndMinutes
-        return out + [MenuEntry(kind: .separator),
-                      MenuEntry(kind: .info, title: "\(month): \(used)" + (s.limitMinutes.map {
-                          " von \(Duration.seconds($0 * 60).hoursAndMinutes)" } ?? ""))]
-            + (s.openRouterUSD > 0 ? [MenuEntry(kind: .info, title: "OpenRouter: " + s.openRouterUSD.formatted(
-                .number.precision(.fractionLength(2)).locale(Locale(identifier: "de_DE"))) + " $")] : [])
-            + [MenuEntry(id: "key", title: "Schlüssel und Dienst …", action: .keyField)]
+        var title = "Cloud diesen Monat: \(used)"
+        if let minutes = s.limitMinutes {
+            title += " von " + Duration.seconds(minutes * 60).hoursAndMinutes
+            if s.cloudSeconds >= Double(minutes) * 60 * 0.8 { title += " (fast erreicht)" }
+        }
+        return MenuEntry(kind: .info, id: "usage", title: title)
     }
     static func mics(_ s: MenuState) -> [MenuEntry] {
         [MenuEntry(id: "mic-auto", title: "Automatisch", checked: s.mic == nil, action: .mic(nil))]
@@ -247,6 +277,7 @@ nonisolated enum StatusMenuModel {
 }
 
 nonisolated extension RecordingLanguage { var word: String { self == .de ? "Deutsch" : "Englisch" } }
+nonisolated extension PostLevel { var word: String { [.never: "nie", .marked: "nur markierte"][self] ?? "immer" } }
 
 nonisolated extension Duration {
     /// "12:41" or "1:02:03".

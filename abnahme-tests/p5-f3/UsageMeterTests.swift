@@ -163,7 +163,11 @@ struct UsageMeterTests {  // ASSUMPTION: assumed API, see the Support header
         #expect(held.value("panotti_phase") == "live-lokal")
         rig.clock.set(localDate(2026, 12, 1, 8, 0))  // ASSUMPTION: assumed API, see the Support header
         await rig.trigger(.timer)
-        #expect(await rig.batch.callCount == 1, "the next month must release the job")
+        // ASSUMPTION (v1.3.1, 01.12.): a held job does not start by itself in the new month; it waits for a click.
+        #expect(await rig.batch.callCount == 0, "the new month must not release the job by itself")
+        #expect(await rig.visible() == .paused(1))  // ASSUMPTION (v1.3.1): still held, visibly, until the click
+        await rig.aftercare.trigger(.startHeld); await rig.aftercare.settle()  // ASSUMPTION (v1.3.1): the click ("Alle angehaltenen starten") releases it
+        #expect(await rig.batch.callCount == 1, "the click releases the job")
         #expect(try readDoc(live.url).value("panotti_phase") == "final-elevenlabs")
         #expect(await rig.visible() == .idle)
     }

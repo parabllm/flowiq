@@ -39,6 +39,7 @@ final class AppModel {
         var crashNote: String?  // the previous run crashed: one plain line until the menu closed (16.11.)
         var models: [RecordingLanguage: ModelState] = [:]  // speech models as last read; empty until then (28.11.)
         var copy: AppAlert?  // this copy runs from the build folder, or a second copy gave way to it (28.11.)
+        var heldCount = 0  // after-run jobs the month's limit holds (v1.3.1): "Alle angehaltenen starten"
     }
     /// The running parts, set once at launch.
     struct Parts {
@@ -84,7 +85,8 @@ final class AppModel {
                   running: ui.running.filter { !parts.stopping.contains($0.kind) }, alerts: ui.alerts,
                   recent: ui.recent, newNames: ui.newNames, cloudSeconds: ui.cloudSeconds,
                   limitMinutes: settings.cloudLimitMinutes, mics: ui.mics, mic: ui.mic, openRouterKey: ui.openRouterKey,
-                  openRouterUSD: ui.openRouterUSD, activity: (ui.crashNote.map { [$0] } ?? []) + Self.activity(
+                  openRouterUSD: ui.openRouterUSD, heldCount: ui.heldCount, activity: (ui.crashNote.map { [$0] } ?? [])
+                      + Self.activity(
                       locked: pill.scene.dictation == .dictating && pill.scene.locked,
                       starting: Set(parts.starting.keys), stopping: parts.stopping, afterRun: parts.afterRun,
                       importing: ui.importing, device: ui.device, models: ui.models))
@@ -131,6 +133,8 @@ final class AppModel {
         case .start(let kind, let language): Task { await start(kind, language) }
         case .stop(let kind): Task { await stop(kind) }  // the question at the pill is gone (16.11.)
         case .toggleLive(let kind): Task { await p.recorder?.toggleLive(kind); await refresh() }
+        case .markCloud(let kind): Task { await p.recorder?.markCloud(kind); await refresh() }
+        case .startHeld: Task { await p.recorder?.filing.aftercare.trigger(.startHeld); await refresh() }
         case .showLive(let kind):
             Task { if let url = await p.recorder?.liveFile(kind) { NSWorkspace.shared.open(url) } }
         case .insertLast:
@@ -151,11 +155,7 @@ final class AppModel {
         case .selfTest: selfTest()
         case .liveDefault(let m):
             change { try $0.set(m, live: $0[m].live == .appleLocal ? .elevenLabsRealtime : .appleLocal, hasKey: key) }
-        case .post(let m):
-            change { s in
-                let next: PostEngine = s.effective(m, hasKey: key, openRouterKey: or).post == .off ? .elevenLabs : .off
-                try s.set(m, post: next, hasKey: key, openRouterKey: or)
-            }
+        case .post(let m, let level): change { try $0.set(m, level: level, hasKey: key, openRouterKey: or) }
         case .installModel(let l): Task {  // the download only on this click (review M4); the store tells the share
             if await p.stack?.models?.install(l) == .installed { announce("Sprachmodell geladen") }
             await refresh()
@@ -327,9 +327,9 @@ final class AppModel {
         let (p, key, or, production) = (parts, ui.hasKey, ui.openRouterKey, profile == .production)
         Task {
             do { try await p.runtime?.store.save(next) } catch { ui.problem = "Einstellung nicht gespeichert" }
-            for m in RecordingMode.allCases {
-                let on = p.cloud?.post != nil && next.effective(m, hasKey: key, openRouterKey: or).post == .elevenLabs
-                await p.recorder?.filing.aftercare.setPostEnabled(on, for: m)
+            for m in RecordingMode.allCases {  // the level `immer` runs, `nur markierte` waits for a mark (v1.3.1)
+                let level = p.cloud?.post == nil ? .never : next.effective(m, hasKey: key, openRouterKey: or).level
+                await p.recorder?.filing.aftercare.setPostEnabled(level == .always, marked: level == .marked, for: m)
             }
             if production { await p.runtime?.applyLoginItem(.apply(enabled: next.launchAtLogin)) }
             await refresh()
@@ -412,8 +412,10 @@ final class AppModel {
         (history.journal, history.inserter) = (parts.stack?.journal, parts.stack?.inserter)
         (history.lexicon, history.log) = (parts.stack?.lexicon, parts.runtime?.log)
         recordings.folder = settings.locations(Paths(profile: profile)).transcripts
-        recordings.retry = { [weak self] in
-            await self?.parts.recorder?.filing.aftercare.trigger(.click)
+        recordings.retry = { [weak self] row in  // only this recording's job (v1.3.1)
+            if await self?.parts.recorder?.filing.aftercare.start(row.url) == false {
+                await self?.parts.recorder?.filing.aftercare.trigger(.click)
+            }
             await self?.recordings.load()
         }
         (recordings.models, names.lexicon) = (parts.models, parts.stack?.lexicon)
@@ -430,6 +432,10 @@ final class AppModel {
                 self?.recordings.note = "Genauere Fassung ging nicht los."
             }
             await self?.recordings.load()
+        }
+        recordings.cloudState = { [weak self] in
+            guard let after = await self?.parts.recorder?.filing.aftercare else { return ([:], [:]) }
+            return await (after.places(), after.holds())
         }
         mainWindow.show()
         let (journal, days, log) = (history.journal, settings.historyDays, parts.runtime?.log)
@@ -452,6 +458,7 @@ final class AppModel {
         put(\.running, snapshot)
         put(\.post, await p.recorder?.filing.aftercare.visibleState ?? .idle)
         put(\.rejection, await p.recorder?.filing.aftercare.rejection)
+        put(\.heldCount, await p.recorder?.filing.aftercare.holds().count ?? 0)
         for kind in parts.afterRun {
             if await p.recorder?.filing.aftercare.working(kind == .call ? .call : .room) == true { continue }
             parts.afterRun.remove(kind)
@@ -578,6 +585,10 @@ final class AppModel {
             list.append(d.what == .off ? .recorderOff(d.name) : .recorderUnknown(d.name))
         }
         for kind in [SessionKind.call, .room] { if let span = ui.pauses[kind] { list.append(.paused(kind, span)) } }
+        // From 80 % of the month's limit one plain hint line (v1.3.1), below the warnings and above nothing else.
+        if limit > 0, !atLimit, ui.cloudSeconds >= Double(limit) * 60 * 0.8 {
+            list.append(.cloudNearLimit(Int((ui.cloudSeconds / 60).rounded()), limit))
+        }
         return list.enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element)
     }
 
